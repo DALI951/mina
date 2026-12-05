@@ -1,0 +1,47 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+
+android {
+    namespace 'com.dali951.mina'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.dali951.mina'
+        minSdk 21
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+    }
+
+    signingConfigs {
+        release {
+            storeFile file('keystore/mina.jks')
+            storePassword 'minapp2026'
+            keyAlias 'mina'
+            keyPassword 'minapp2026'
+        }
+    }
+
+    sourceSets {
+        main {
+            assets.srcDirs = ['www']
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

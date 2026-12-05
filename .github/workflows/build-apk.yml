@@ -1,0 +1,81 @@
+name: Build Mina APK
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run tests
+        run: npm test
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+
+      - name: Install Android 35 platform & build-tools
+        run: yes | sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Package APK to dist
+        run: |
+          mkdir -p dist
+          APK_PATH=$(find build/outputs/apk/debug -maxdepth 1 -name '*.apk' ! -name '*-unsigned.apk' | head -n 1)
+          test -n "$APK_PATH"
+          cp "$APK_PATH" dist/mina-v1.0.0.apk
+          cp "$APK_PATH" dist/mina-latest.apk
+
+      - name: Publish Release Asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view v1.0.0 >/dev/null 2>&1; then
+            gh release upload v1.0.0 dist/mina-v1.0.0.apk dist/mina-latest.apk --clobber
+          else
+            gh release create v1.0.0 dist/mina-v1.0.0.apk dist/mina-latest.apk --title "Mina v1.0.0" --notes "Mina Android APK (v1.0.0)"
+          fi
+
+      - name: Upload APK Artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: mina-v1.0.0
+          path: |
+            dist/mina-v1.0.0.apk
+            dist/mina-latest.apk

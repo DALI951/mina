@@ -1,0 +1,16 @@
+.gradle/
+build/
+dist/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.iml
+.idea/
+captures/
+node_modules/
+.DS_Store
+Thumbs.db
+.secrets/

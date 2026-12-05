@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#FAF6F2">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>Mina</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="app" class="app">
+
+    <header id="topbar" class="topbar">
+      <div class="avatar">
+        <svg viewBox="0 0 24 24" fill="#E15B64" aria-hidden="true">
+          <path d="M11.5 21s-7-4.3-9.3-8.6C.7 9.4 2.6 5.5 6.1 5.5c2 0 3.6 1.1 4.4 2.7.8-1.6 2.4-2.7 4.4-2.7 3.5 0 5.4 3.9 3.9 6.9C16.5 16.7 11.5 21 11.5 21z"/>
+          <path d="M19.5 2.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/>
+        </svg>
+        <span class="online"></span>
+      </div>
+      <div class="title">
+        <h1>Mina</h1>
+        <p id="subtitle">she wants to know you</p>
+      </div>
+      <button id="autoSpeakBtn" class="icon-btn" aria-label="Auto-speak replies" aria-pressed="true" title="Auto-speak replies">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+      </button>
+      <button id="callBtn" class="icon-btn call-trigger" aria-label="Live voice call" title="Call Mina">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+      </button>
+      <button id="bookBtn" class="icon-btn" aria-label="Her book" title="Her book &amp; settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+      </button>
+    </header>
+
+    <div id="updateBanner" class="update-banner" hidden>
+      <div class="update-banner-row">
+        <span id="updateBannerText" class="update-banner-text">Mina update available</span>
+        <button id="updateBannerBtn" type="button" class="pill-btn update-banner-btn">Update now</button>
+      </div>
+      <div id="updateProgressWrap" class="update-progress-wrap" hidden>
+        <div class="update-progress-track">
+          <div id="updateProgressBar" class="update-progress-bar"></div>
+        </div>
+      </div>
+    </div>
+
+    <main id="chat" class="chat" aria-live="polite"></main>
+
+    <footer id="composer" class="composer">
+      <textarea id="input" rows="1" autocomplete="off" autocapitalize="sentences"
+                placeholder="Say something to Mina..." aria-label="Message"></textarea>
+      <button id="sendBtn" class="send-btn" aria-label="Send" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+      </button>
+    </footer>
+    <div id="offlineToast" class="toast" hidden></div>
+
+    <div id="drawerOverlay" class="overlay" hidden></div>
+    <aside id="drawer" class="drawer" aria-hidden="true">
+      <div class="drawer-head">
+        <h2>Her book</h2>
+        <button id="drawerClose" class="icon-btn" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div class="book-tabs" role="tablist">
+        <button class="tab active" data-tab="you">About you</button>
+        <button class="tab" data-tab="tuning">How to treat you</button>
+        <button class="tab" data-tab="moments">Memories</button>
+        <button class="tab" data-tab="settings">Voice &amp; App</button>
+      </div>
+
+      <div id="tab-you" class="book-tab">
+        <ul id="youList" class="book-list"></ul>
+        <p class="empty-hint" id="youEmpty">Nothing yet. Mina is learning you from scratch — tell her what matters to you.</p>
+      </div>
+
+      <div id="tab-tuning" class="book-tab" hidden>
+        <ul id="tuningList" class="book-list"></ul>
+        <p class="empty-hint" id="tuningEmpty">She doesn't know your preferences yet. Tell her what lands and what doesn't — she'll remember.</p>
+      </div>
+
+      <div id="tab-moments" class="book-tab" hidden>
+        <ul id="momentsList" class="book-list"></ul>
+        <p class="empty-hint" id="momentsEmpty">No memories saved yet. Make the first conversation count.</p>
+      </div>
+
+      <div id="tab-settings" class="book-tab" hidden>
+        <div class="settings">
+          <div class="setting-card">
+            <div class="setting-head">
+              <label for="apiKeyInput">Gemini API key</label>
+              <a class="inline-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Get key</a>
+            </div>
+            <div class="key-input-wrap">
+              <input id="apiKeyInput" type="password" class="field-input" autocomplete="off" spellcheck="false" placeholder="Paste your Gemini API key...">
+              <button id="toggleSettingsKeyBtn" type="button" class="ghost-btn compact-btn" aria-label="Show or hide API key">Show</button>
+            </div>
+            <p id="apiKeyStatus" class="setting-status">Stored only on this device</p>
+            <div class="setting-row">
+              <button id="saveKeyBtn" type="button" class="pill-btn small">Save key</button>
+              <button id="clearKeyBtn" type="button" class="ghost-btn small danger-btn">Clear key</button>
+            </div>
+          </div>
+
+          <div class="setting-card">
+            <div class="setting-head">
+              <label for="voiceSelect">Her voice</label>
+            </div>
+            <select id="voiceSelect" class="field-input"></select>
+            <button id="previewVoiceBtn" type="button" class="pill-btn full-btn">Hear her voice</button>
+          </div>
+
+          <div class="setting-card">
+            <div class="setting-head">
+              <span>App updates</span>
+              <span id="appVersionLabel" class="version-badge">v1.0.0</span>
+            </div>
+            <p id="updateStatusText" class="setting-status">Up to date</p>
+            <div class="setting-row">
+              <button id="checkUpdateBtn" type="button" class="ghost-btn small">Check for updates</button>
+              <button id="installUpdateBtn" type="button" class="pill-btn small" hidden>Install update</button>
+            </div>
+          </div>
+
+          <div class="setting-card">
+            <div class="setting-head">
+              <span>Book &amp; chat</span>
+            </div>
+            <div class="setting-row">
+              <button id="exportBookBtn" type="button" class="ghost-btn small">Export JSON</button>
+              <button id="importBookBtn" type="button" class="ghost-btn small">Import JSON</button>
+              <input id="importBookFile" type="file" accept=".json,application/json" hidden>
+            </div>
+            <button id="clearChatBtn" type="button" class="ghost-btn small danger-btn">Clear chat history</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <section id="keyGateOverlay" class="key-gate-overlay" hidden aria-modal="true" role="dialog" aria-labelledby="keyGateTitle">
+      <div class="key-gate-card">
+        <div class="key-gate-emblem">
+          <svg viewBox="0 0 24 24" fill="#E15B64" aria-hidden="true">
+            <path d="M11.5 21s-7-4.3-9.3-8.6C.7 9.4 2.6 5.5 6.1 5.5c2 0 3.6 1.1 4.4 2.7.8-1.6 2.4-2.7 4.4-2.7 3.5 0 5.4 3.9 3.9 6.9C16.5 16.7 11.5 21 11.5 21z"/>
+            <path d="M19.5 2.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/>
+          </svg>
+        </div>
+        <h2 id="keyGateTitle">Meet Mina</h2>
+        <p class="key-gate-copy">
+          Mina starts with a blank book and learns you from scratch. Paste your own Google Gemini API key to begin — it stays private on your device.
+        </p>
+        <a class="key-gate-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">
+          Get a free Gemini API key at Google AI Studio &rarr;
+        </a>
+        <div class="key-input-wrap">
+          <input id="gateKeyInput" type="password" class="field-input" autocomplete="off" spellcheck="false" placeholder="AIza... or your Gemini API key">
+          <button id="gateToggleKeyBtn" type="button" class="ghost-btn compact-btn" aria-label="Show or hide API key">Show</button>
+        </div>
+        <p id="gateKeyError" class="key-gate-error" hidden></p>
+        <button id="gateStartBtn" type="button" class="primary-btn full-btn">Start talking to Mina</button>
+      </div>
+    </section>
+
+    <section id="callOverlay" class="call-overlay" hidden data-state="connecting" aria-label="Live voice call">
+      <div class="call-top">
+        <div class="call-name">Mina</div>
+        <div id="callStatus" class="call-status">Connecting...</div>
+      </div>
+
+      <div class="call-stage">
+        <div class="call-avatar" id="callAvatar">
+          <span class="call-ring ring-1"></span>
+          <span class="call-ring ring-2"></span>
+          <div class="call-heart">
+            <svg viewBox="0 0 24 24" fill="#E15B64" aria-hidden="true">
+              <path d="M11.5 21s-7-4.3-9.3-8.6C.7 9.4 2.6 5.5 6.1 5.5c2 0 3.6 1.1 4.4 2.7.8-1.6 2.4-2.7 4.4-2.7 3.5 0 5.4 3.9 3.9 6.9C16.5 16.7 11.5 21 11.5 21z"/>
+              <path d="M19.5 2.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/>
+            </svg>
+          </div>
+        </div>
+
+        <div class="call-captions" aria-live="polite">
+          <p id="callUserCaption" class="caption user"></p>
+          <p id="callMinaCaption" class="caption mina"></p>
+        </div>
+      </div>
+
+      <div class="call-bottom">
+        <div class="call-voice-row">
+          <label for="callVoiceSelect">Voice</label>
+          <select id="callVoiceSelect" class="field-input"></select>
+        </div>
+
+        <div class="call-controls">
+          <button id="callMuteBtn" type="button" class="call-ctl mute" aria-label="Mute microphone" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+            <span id="callMuteLabel">Mute</span>
+          </button>
+
+          <button id="callEndBtn" type="button" class="call-ctl end" aria-label="End call">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/><line x1="23" y1="1" x2="1" y2="23"/></svg>
+            <span>End</span>
+          </button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="js/mina-brain.js"></script>
+  <script src="js/gemini.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
