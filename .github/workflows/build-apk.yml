@@ -54,28 +54,33 @@ jobs:
         run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Package APK to dist
+        id: pkg
         run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           mkdir -p dist
           APK_PATH=$(find build/outputs/apk/debug -maxdepth 1 -name '*.apk' ! -name '*-unsigned.apk' | head -n 1)
           test -n "$APK_PATH"
-          cp "$APK_PATH" dist/mina-v1.0.0.apk
+          cp "$APK_PATH" "dist/mina-v${VERSION}.apk"
           cp "$APK_PATH" dist/mina-latest.apk
 
       - name: Publish Release Asset
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.pkg.outputs.version }}
         run: |
-          if gh release view v1.0.0 >/dev/null 2>&1; then
-            gh release upload v1.0.0 dist/mina-v1.0.0.apk dist/mina-latest.apk --clobber
+          TAG="v${VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "dist/mina-v${VERSION}.apk" dist/mina-latest.apk --clobber
           else
-            gh release create v1.0.0 dist/mina-v1.0.0.apk dist/mina-latest.apk --title "Mina v1.0.0" --notes "Mina Android APK (v1.0.0)"
+            gh release create "$TAG" "dist/mina-v${VERSION}.apk" dist/mina-latest.apk --title "Mina ${TAG}" --notes "Mina Android APK (${TAG}) — Adds one-tap native clipboard Paste buttons for the Gemini API key and fixes keyboard/scroll layout & label visibility on the first-launch key screen."
           fi
 
       - name: Upload APK Artifact
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: mina-v1.0.0
+          name: mina-v${{ steps.pkg.outputs.version }}
           path: |
-            dist/mina-v1.0.0.apk
+            dist/mina-v${{ steps.pkg.outputs.version }}.apk
             dist/mina-latest.apk

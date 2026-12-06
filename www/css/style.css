@@ -36,7 +36,12 @@ html, body {
   -webkit-user-select: none;
 }
 
-input, textarea, select { user-select: text; -webkit-user-select: text; font-family: inherit; }
+input, textarea, select {
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
+  font-family: inherit;
+}
 
 ::-webkit-scrollbar { width: 0; height: 0; }
 
@@ -518,16 +523,69 @@ input, textarea, select { user-select: text; -webkit-user-select: text; font-fam
   line-height: 1.4;
 }
 .setting-row { display: flex; gap: 8px; align-items: center; }
-.key-input-wrap { display: flex; gap: 8px; align-items: center; width: 100%; }
+.key-field {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+}
+.key-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.field-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  display: block;
+}
+.key-state-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: #15803d;
+  background: rgba(21, 128, 61, 0.12);
+  border: 1px solid rgba(21, 128, 61, 0.28);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.key-input-wrap { display: flex; gap: 8px; align-items: stretch; width: 100%; }
+.key-input-wrap .field-input {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+}
+.paste-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  background: var(--accent-glow);
+  border: 1px solid rgba(225, 91, 100, 0.38);
+  color: var(--accent);
+  font-size: 13.5px;
+  font-weight: 600;
+  padding: 10px 14px;
+  border-radius: 12px;
+  cursor: pointer;
+  transition: background .15s ease, transform .15s ease;
+}
+.paste-btn svg { width: 15px; height: 15px; flex-shrink: 0; }
+.paste-btn:hover { background: rgba(225, 91, 100, 0.22); }
+.paste-btn:active { transform: scale(0.98); }
+.paste-btn.full-btn { width: 100%; }
 
 .field-input {
   width: 100%;
   background: var(--bg);
-  border: 1px solid var(--line);
+  border: 1px solid rgba(31, 27, 29, 0.16);
   border-radius: 10px;
-  padding: 9px 11px;
+  padding: 10px 12px;
   color: var(--text);
-  font-size: 13px;
+  font-size: 14px;
   outline: none;
 }
 .field-input:focus { border-color: rgba(225, 91, 100, 0.55); box-shadow: 0 0 0 3px var(--accent-glow); }
@@ -535,53 +593,63 @@ input, textarea, select { user-select: text; -webkit-user-select: text; font-fam
 /* ---------- API key onboarding gate ---------- */
 .key-gate-overlay {
   position: fixed;
-  inset: 0;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--vvh, 100dvh);
   z-index: 60;
-  background: rgba(250, 246, 242, 0.96);
+  background: rgba(250, 246, 242, 0.98);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: calc(20px + var(--safe-t)) 20px calc(20px + var(--safe-b));
+  justify-content: flex-start;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: calc(18px + var(--safe-t)) 16px calc(22px + var(--safe-b));
   animation: fade .2s ease both;
 }
 .key-gate-card {
   width: min(400px, 100%);
+  margin: auto 0;
+  flex-shrink: 0;
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 24px;
-  padding: 28px 22px 24px;
+  padding: 24px 20px 22px;
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 14px;
+  gap: 13px;
   box-shadow: var(--shadow-md);
 }
 .key-gate-emblem {
-  width: 64px;
-  height: 64px;
+  width: 56px;
+  height: 56px;
   border-radius: 50%;
   background: var(--accent-glow);
   border: 1.5px solid rgba(225, 91, 100, 0.35);
   display: grid;
   place-items: center;
+  flex-shrink: 0;
 }
-.key-gate-emblem svg { width: 32px; height: 32px; }
+.key-gate-emblem svg { width: 28px; height: 28px; }
 .key-gate-card h2 {
-  font-size: 22px;
+  font-size: 21px;
   font-weight: 700;
   letter-spacing: -0.3px;
   color: var(--text);
 }
 .key-gate-copy {
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: 13.5px;
+  line-height: 1.48;
   color: var(--text-dim);
 }
 .key-gate-link {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--accent);
   text-decoration: none;
@@ -594,6 +662,22 @@ input, textarea, select { user-select: text; -webkit-user-select: text; font-fam
   font-size: 12.5px;
   color: var(--danger);
   font-weight: 500;
+  width: 100%;
+  text-align: left;
+}
+.key-gate-hint {
+  font-size: 12.5px;
+  color: #15803d;
+  font-weight: 500;
+  width: 100%;
+  text-align: left;
+}
+@media (max-height: 560px) {
+  .key-gate-overlay { padding: calc(10px + var(--safe-t)) 14px calc(12px + var(--safe-b)); }
+  .key-gate-card { padding: 16px 16px 14px; gap: 9px; border-radius: 18px; }
+  .key-gate-emblem { display: none; }
+  .key-gate-card h2 { font-size: 18px; }
+  .key-gate-copy { font-size: 12.5px; line-height: 1.38; }
 }
 
 /* ---------- live call overlay ---------- */

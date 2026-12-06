@@ -98,9 +98,13 @@
               <a class="inline-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Get key</a>
             </div>
             <div class="key-input-wrap">
-              <input id="apiKeyInput" type="password" class="field-input" autocomplete="off" spellcheck="false" placeholder="Paste your Gemini API key...">
+              <input id="apiKeyInput" type="password" class="field-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Paste your Gemini API key...">
               <button id="toggleSettingsKeyBtn" type="button" class="ghost-btn compact-btn" aria-label="Show or hide API key">Show</button>
             </div>
+            <button id="pasteSettingsKeyBtn" type="button" class="paste-btn full-btn" aria-label="Paste API key from clipboard">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span>Paste from clipboard</span>
+            </button>
             <p id="apiKeyStatus" class="setting-status">Stored only on this device</p>
             <div class="setting-row">
               <button id="saveKeyBtn" type="button" class="pill-btn small">Save key</button>
@@ -119,7 +123,7 @@
           <div class="setting-card">
             <div class="setting-head">
               <span>App updates</span>
-              <span id="appVersionLabel" class="version-badge">v1.0.0</span>
+              <span id="appVersionLabel" class="version-badge">v1.0.1</span>
             </div>
             <p id="updateStatusText" class="setting-status">Up to date</p>
             <div class="setting-row">
@@ -158,11 +162,22 @@
         <a class="key-gate-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">
           Get a free Gemini API key at Google AI Studio &rarr;
         </a>
-        <div class="key-input-wrap">
-          <input id="gateKeyInput" type="password" class="field-input" autocomplete="off" spellcheck="false" placeholder="AIza... or your Gemini API key">
-          <button id="gateToggleKeyBtn" type="button" class="ghost-btn compact-btn" aria-label="Show or hide API key">Show</button>
+        <div class="key-field">
+          <div class="key-field-head">
+            <label for="gateKeyInput" class="field-label">Gemini API key</label>
+            <span id="gateKeyBadge" class="key-state-badge" hidden>Ready</span>
+          </div>
+          <div class="key-input-wrap">
+            <input id="gateKeyInput" type="password" class="field-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="AIza... or AQ....">
+            <button id="gateToggleKeyBtn" type="button" class="ghost-btn compact-btn" aria-label="Show or hide API key">Show</button>
+          </div>
+          <button id="gatePasteKeyBtn" type="button" class="paste-btn full-btn" aria-label="Paste API key from clipboard">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            <span>Paste API key</span>
+          </button>
         </div>
         <p id="gateKeyError" class="key-gate-error" hidden></p>
+        <p id="gateKeyHint" class="key-gate-hint" hidden></p>
         <button id="gateStartBtn" type="button" class="primary-btn full-btn">Start talking to Mina</button>
       </div>
     </section>

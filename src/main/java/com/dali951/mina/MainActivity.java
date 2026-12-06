@@ -4,6 +4,8 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
@@ -54,16 +56,19 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import javax.net.ssl.HttpsURLConnection;
 
 public class MainActivity extends Activity {
     private static final String APP_HOST = "mina.androidplatform.net";
     private static final String START_URL = "https://" + APP_HOST + "/";
-    private static final String APP_VERSION = "1.0.0";
-    private static final int APP_VERSION_CODE = 1;
+    private static final String APP_VERSION = "1.0.1";
+    private static final int APP_VERSION_CODE = 2;
     private static final int REQ_RECORD_AUDIO = 1001;
     private static final int TTS_SAMPLE_RATE = 24000;
     private static final int MIC_SAMPLE_RATE = 16000;
@@ -686,6 +691,40 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean isHeadsetConnected() {
             return MainActivity.this.isHeadsetConnected();
+        }
+
+        @JavascriptInterface
+        public String readClipboard() {
+            final AtomicReference<String> result = new AtomicReference<>("");
+            final CountDownLatch latch = new CountDownLatch(1);
+            Runnable task = () -> {
+                try {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null && cm.hasPrimaryClip()) {
+                        ClipData clip = cm.getPrimaryClip();
+                        if (clip != null && clip.getItemCount() > 0) {
+                            CharSequence cs = clip.getItemAt(0).coerceToText(MainActivity.this);
+                            if (cs != null) {
+                                result.set(cs.toString().trim());
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    latch.countDown();
+                }
+            };
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                task.run();
+            } else {
+                runOnUiThread(task);
+                try {
+                    latch.await(1500, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return result.get();
         }
 
         @JavascriptInterface

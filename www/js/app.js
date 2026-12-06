@@ -131,11 +131,54 @@
     }
   }
 
+  function maskKeyPreview(key) {
+    const clean = String(key || "").trim();
+    if (!clean) return "";
+    if (clean.length <= 6) return "••••";
+    return "••••" + clean.slice(-4);
+  }
+
+  async function readClipboardText() {
+    if (window.MinaNative && typeof window.MinaNative.readClipboard === "function") {
+      try {
+        const nativeText = window.MinaNative.readClipboard();
+        if (typeof nativeText === "string") {
+          return { ok: true, text: nativeText.trim() };
+        }
+      } catch { /* fall back to Web Clipboard API */ }
+    }
+    if (navigator.clipboard && typeof navigator.clipboard.readText === "function") {
+      try {
+        const webText = await navigator.clipboard.readText();
+        return { ok: true, text: String(webText || "").trim() };
+      } catch {
+        return { ok: false, text: "" };
+      }
+    }
+    return { ok: false, text: "" };
+  }
+
+  function updateGateKeyBadge() {
+    const badge = $("gateKeyBadge");
+    if (!badge) return;
+    const val = ($("gateKeyInput").value || "").trim();
+    if (val.length >= 10) {
+      badge.textContent = "Ready · " + maskKeyPreview(val);
+      badge.hidden = false;
+    } else {
+      badge.hidden = true;
+    }
+  }
+
   function showKeyGate(message) {
     if (!keyGateOverlay) return;
     $("gateKeyInput").value = getApiKey();
     $("gateKeyInput").type = "password";
     $("gateToggleKeyBtn").textContent = "Show";
+    if ($("gateKeyHint")) {
+      $("gateKeyHint").textContent = "";
+      $("gateKeyHint").hidden = true;
+    }
     if (message) {
       $("gateKeyError").textContent = message;
       $("gateKeyError").hidden = false;
@@ -143,13 +186,16 @@
       $("gateKeyError").textContent = "";
       $("gateKeyError").hidden = true;
     }
+    updateGateKeyBadge();
     keyGateOverlay.hidden = false;
+    keyGateOverlay.scrollTop = 0;
   }
 
   function hideKeyGate() {
     if (!keyGateOverlay) return;
     keyGateOverlay.hidden = true;
     $("gateKeyError").hidden = true;
+    if ($("gateKeyHint")) $("gateKeyHint").hidden = true;
   }
 
   function ensureApiKey() {
@@ -534,6 +580,54 @@
 
     bindPasswordToggle($("gateKeyInput"), $("gateToggleKeyBtn"));
     bindPasswordToggle($("apiKeyInput"), $("toggleSettingsKeyBtn"));
+
+    $("gateKeyInput").addEventListener("input", () => {
+      updateGateKeyBadge();
+      $("gateKeyError").hidden = true;
+    });
+
+    $("gateKeyInput").addEventListener("focus", () => {
+      syncViewportHeight();
+      setTimeout(() => {
+        try { $("gateKeyInput").scrollIntoView({ block: "center", behavior: "smooth" }); } catch { /* ignore */ }
+      }, 220);
+    });
+
+    $("gatePasteKeyBtn").addEventListener("click", async () => {
+      const res = await readClipboardText();
+      if (!res.ok) {
+        $("gateKeyError").textContent = "Clipboard unavailable — tap the box and paste manually.";
+        $("gateKeyError").hidden = false;
+        $("gateKeyHint").hidden = true;
+        return;
+      }
+      if (!res.text) {
+        $("gateKeyError").textContent = "Your clipboard is empty. Copy your Gemini API key first.";
+        $("gateKeyError").hidden = false;
+        $("gateKeyHint").hidden = true;
+        return;
+      }
+      $("gateKeyInput").value = res.text;
+      $("gateKeyError").hidden = true;
+      $("gateKeyHint").textContent = "Pasted key (" + maskKeyPreview(res.text) + ") — tap Start below.";
+      $("gateKeyHint").hidden = false;
+      updateGateKeyBadge();
+    });
+
+    $("pasteSettingsKeyBtn").addEventListener("click", async () => {
+      const res = await readClipboardText();
+      if (!res.ok) {
+        toast("Clipboard unavailable — paste manually in the box");
+        return;
+      }
+      if (!res.text) {
+        toast("Clipboard is empty — copy your Gemini API key first");
+        return;
+      }
+      $("apiKeyInput").value = res.text;
+      $("apiKeyStatus").textContent = "Pasted (" + maskKeyPreview(res.text) + ") — tap Save key";
+      toast("Pasted API key from clipboard");
+    });
 
     $("gateStartBtn").addEventListener("click", () => {
       const val = ($("gateKeyInput").value || "").trim();

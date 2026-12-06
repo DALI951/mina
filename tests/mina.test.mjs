@@ -108,8 +108,8 @@ test("FALLBACK_MODELS puts fast gemini-3.5-flash first and TTS_MODELS has 4 mode
 
 test("ZERO personal memory & ZERO embedded API key across Mina", () => {
   assert.equal(brain.MINA_DEFAULT_KEY, undefined);
-  assert.equal(brain.MINA_APP_VERSION, "1.0.0");
-  assert.equal(brain.MINA_VERSION_CODE, 1);
+  assert.equal(brain.MINA_APP_VERSION, "1.0.1");
+  assert.equal(brain.MINA_VERSION_CODE, 2);
   assert.equal(brain.MINA_GITHUB_REPO, "DALI951/mina");
 
   assert.equal(brain.MINA_SEED_BOOK.profile.length, 0);
@@ -300,9 +300,13 @@ test("DOM integrity, API key gate, warm ivory theme, autoSpeak ON, and auto-expa
   for (const requiredId of [
     "keyGateOverlay",
     "gateKeyInput",
+    "gateKeyBadge",
     "gateToggleKeyBtn",
+    "gatePasteKeyBtn",
+    "gateKeyHint",
     "gateStartBtn",
     "apiKeyInput",
+    "pasteSettingsKeyBtn",
     "saveKeyBtn",
     "clearKeyBtn",
     "tab-you",
@@ -315,9 +319,14 @@ test("DOM integrity, API key gate, warm ivory theme, autoSpeak ON, and auto-expa
   ]) {
     assert.ok(htmlIds.has(requiredId), `Expected #${requiredId} in www/index.html`);
   }
+
+  assert.match(indexHtml, /<label\s+for=["']gateKeyInput["']/i, "API key gate must have explicit visible label");
+  assert.match(styleCss, /\.key-gate-overlay[\s\S]*?overflow-y:\s*auto/i, "API key gate overlay must scroll when keyboard opens");
+  assert.match(styleCss, /-webkit-touch-callout:\s*default/i, "Inputs must allow native Android touch callout / paste");
+  assert.match(appJs, /MinaNative\.readClipboard/);
 });
 
-test("Android integrity: keystore/mina.jks, build.gradle v1.0.0, MinaNative, STREAM_MUSIC, DAC echo gate, and light status bar", () => {
+test("Android integrity: keystore/mina.jks, build.gradle v1.0.1, MinaNative, clipboard bridge, STREAM_MUSIC, DAC echo gate, and light status bar", () => {
   const keystorePath = path.join(ROOT, "keystore", "mina.jks");
   assert.ok(fs.existsSync(keystorePath), "keystore/mina.jks must exist");
   assert.ok(fs.statSync(keystorePath).size > 500, "keystore/mina.jks must be non-empty");
@@ -325,8 +334,8 @@ test("Android integrity: keystore/mina.jks, build.gradle v1.0.0, MinaNative, STR
   const buildGradle = fs.readFileSync(path.join(ROOT, "build.gradle"), "utf8");
   assert.match(buildGradle, /namespace\s+'com\.dali951\.mina'/);
   assert.match(buildGradle, /applicationId\s+'com\.dali951\.mina'/);
-  assert.match(buildGradle, /versionCode\s+1\b/);
-  assert.match(buildGradle, /versionName\s+'1\.0\.0'/);
+  assert.match(buildGradle, /versionCode\s+2\b/);
+  assert.match(buildGradle, /versionName\s+'1\.0\.1'/);
   assert.match(buildGradle, /keystore\/mina\.jks/);
 
   const manifest = fs.readFileSync(path.join(ROOT, "src", "main", "AndroidManifest.xml"), "utf8");
@@ -344,6 +353,8 @@ test("Android integrity: keystore/mina.jks, build.gradle v1.0.0, MinaNative, STR
   assert.match(mainActivity, /package com\.dali951\.mina;/);
   assert.match(mainActivity, /mina\.androidplatform\.net/);
   assert.match(mainActivity, /addJavascriptInterface\(new MinaNativeBridge\(\),\s*"MinaNative"\)/);
+  assert.match(mainActivity, /public String readClipboard\s*\(\s*\)/);
+  assert.match(mainActivity, /ClipboardManager/);
   assert.match(mainActivity, /shouldGateMicForSpeakerEcho\s*\(\s*\)/);
   assert.match(mainActivity, /getPlaybackHeadPosition\s*\(\s*\)/);
   assert.match(mainActivity, /AudioManager\.STREAM_MUSIC/);
