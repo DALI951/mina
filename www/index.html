@@ -122,8 +122,21 @@
 
           <div class="setting-card">
             <div class="setting-head">
+              <span>3D Avatar (VRoid .vrm)</span>
+            </div>
+            <p id="vrmStatusLabel" class="setting-status">Heart avatar (no .vrm loaded)</p>
+            <div class="setting-row vrm-btn-row">
+              <button id="pickVrmBtn" type="button" class="pill-btn small">Load .vrm model</button>
+              <button id="previewVrmBtn" type="button" class="ghost-btn small" hidden>Preview 3D</button>
+              <button id="removeVrmBtn" type="button" class="ghost-btn small danger-btn" hidden>Remove</button>
+            </div>
+            <input id="vrmFileInput" type="file" accept=".vrm,.glb" hidden>
+          </div>
+
+          <div class="setting-card">
+            <div class="setting-head">
               <span>App updates</span>
-              <span id="appVersionLabel" class="version-badge">v1.0.3</span>
+              <span id="appVersionLabel" class="version-badge">v1.1.0</span>
             </div>
             <p id="updateStatusText" class="setting-status">Up to date</p>
             <div class="setting-row">
@@ -183,6 +196,9 @@
     </section>
 
     <section id="callOverlay" class="call-overlay" hidden data-state="connecting" aria-label="Live voice call">
+      <canvas id="vrmCanvas" class="vrm-canvas" hidden></canvas>
+      <div id="callVrmLoading" class="vrm-loading-pill" hidden>Loading 3D avatar...</div>
+
       <div class="call-top">
         <div class="call-name">Mina</div>
         <div id="callStatus" class="call-status">Connecting...</div>
@@ -212,6 +228,11 @@
           <select id="callVoiceSelect" class="field-input"></select>
         </div>
 
+        <div class="call-vrm-row">
+          <button id="callPickVrmBtn" type="button" class="call-pill-btn">3D Model</button>
+          <button id="callFrameBtn" type="button" class="call-pill-btn" hidden>Bust</button>
+        </div>
+
         <div class="call-controls">
           <button id="callMuteBtn" type="button" class="call-ctl mute" aria-label="Mute microphone" aria-pressed="false">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
@@ -225,10 +246,33 @@
         </div>
       </div>
     </section>
+
+    <section id="vrmPreviewOverlay" class="vrm-preview-overlay" hidden aria-modal="true" role="dialog" aria-label="3D avatar preview">
+      <canvas id="vrmPreviewCanvas" class="vrm-canvas"></canvas>
+      <div id="vrmPreviewLoading" class="vrm-loading-pill" hidden>Loading 3D preview...</div>
+
+      <div class="vrm-preview-top">
+        <div class="vrm-preview-title">
+          <span class="call-name">Mina</span>
+          <span id="vrmPreviewModelName" class="vrm-preview-sub">3D Avatar Preview</span>
+        </div>
+        <button id="vrmPreviewCloseBtn" type="button" class="call-pill-btn">Close</button>
+      </div>
+
+      <div class="vrm-preview-bottom">
+        <p class="vrm-preview-hint">Drag to rotate · Pinch to zoom</p>
+        <div class="vrm-preview-actions">
+          <button id="vrmPreviewFrameBtn" type="button" class="call-pill-btn">Bust</button>
+          <button id="vrmPreviewTestVoiceBtn" type="button" class="pill-btn">Test voice</button>
+        </div>
+      </div>
+    </section>
   </div>
 
   <script src="js/mina-brain.js"></script>
   <script src="js/gemini.js"></script>
+  <script src="js/vrm-vendor.js"></script>
+  <script src="js/vrm-stage.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

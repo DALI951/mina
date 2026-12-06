@@ -10,9 +10,16 @@
     apiKey: "mina.gemini.key.v1",
     voice: "mina.voice.v1",
     autoSpeak: "mina.autospeak.v1",
+    vrmFraming: "mina.vrm.framing.v1",
   };
   const HISTORY_KEEP = 24;
   const MIN_TYPING_MS = 350;
+  const VRM_IDB_KEY = "mina.avatar.vrm";
+  const FRAMING_LABELS = {
+    face: "Face",
+    bust: "Bust",
+    full: "Full",
+  };
 
   const $ = (id) => document.getElementById(id);
   const chatEl = $("chat");
@@ -22,8 +29,10 @@
   const overlay = $("drawerOverlay");
   const callOverlay = $("callOverlay");
   const keyGateOverlay = $("keyGateOverlay");
+  const vrmPreviewOverlay = $("vrmPreviewOverlay");
 
   const Gemini = window.MinaGemini;
+  const VrmStage = window.VrmStage || null;
   const VOICES = window.MINA_VOICES || [{ id: "Aoede", label: "Aoede — Warm & breezy" }];
 
   const APP_VERSION =
@@ -31,13 +40,13 @@
       typeof window.MinaNative.getAppVersion === "function" &&
       window.MinaNative.getAppVersion()) ||
     window.MINA_APP_VERSION ||
-    "1.0.0";
+    "1.1.0";
   const VERSION_CODE = Number(
     (window.MinaNative &&
       typeof window.MinaNative.getVersionCode === "function" &&
       window.MinaNative.getVersionCode()) ||
       window.MINA_VERSION_CODE ||
-      1
+      5
   );
   const GITHUB_REPO = window.MINA_GITHUB_REPO || "DALI951/mina";
 
@@ -49,6 +58,21 @@
   let autoSpeak = localStorage.getItem(LS.autoSpeak) !== "0";
   let liveSession = null;
   let pendingUpdate = null;
+
+  let vrmInfo = { exists: false, name: "", size: 0 };
+  let vrmRevision = 0;
+  let callVrmStage = null;
+  let callVrmLoadedRevision = -1;
+  let callVrmBlobUrl = null;
+  let callHasActiveVrm = false;
+  let callVrmLoadToken = 0;
+  let previewVrmStage = null;
+  let previewVrmBlobUrl = null;
+  let previewVrmLoadToken = 0;
+  let previewVoiceTesting = false;
+  let previewVoiceTestToken = 0;
+  let previewUnsubAudioLevel = null;
+  let previewSynthTimer = null;
 
   /* ---------------- book & settings helpers ---------------- */
 
@@ -533,6 +557,7 @@
   function openDrawer() {
     renderBook();
     syncKeyUi();
+    updateVrmUi();
     drawer.classList.add("open");
     drawer.setAttribute("aria-hidden", "false");
     overlay.hidden = false;
@@ -694,6 +719,33 @@
       await speakText("Hey, I'm Mina. How does my voice sound to you?", null);
       btn.disabled = false;
     });
+
+    $("pickVrmBtn").addEventListener("click", () => {
+      triggerPickVrm();
+    });
+    $("previewVrmBtn").addEventListener("click", () => {
+      openVrmPreview();
+    });
+    $("removeVrmBtn").addEventListener("click", () => {
+      removeVrmModel();
+    });
+    $("vrmFileInput").addEventListener("change", handleBrowserVrmFileChange);
+    $("callPickVrmBtn").addEventListener("click", () => {
+      triggerPickVrm();
+    });
+    $("callFrameBtn").addEventListener("click", () => {
+      if (!callVrmStage) return;
+      const next = callVrmStage.cycleFraming();
+      setSavedFraming(next);
+    });
+    $("vrmPreviewCloseBtn").addEventListener("click", closeVrmPreview);
+    $("vrmPreviewFrameBtn").addEventListener("click", () => {
+      if (!previewVrmStage) return;
+      const next = previewVrmStage.cycleFraming();
+      setSavedFraming(next);
+    });
+    $("vrmPreviewTestVoiceBtn").addEventListener("click", togglePreviewVoiceTest);
+    updateVrmUi();
 
     $("checkUpdateBtn").addEventListener("click", () => {
       checkForUpdates({ silent: false });
@@ -915,23 +967,579 @@
     if (inputEl.value.trim() && !typingNow) send(inputEl.value.trim());
   });
 
+  /* ---------------- 3D VRoid (.vrm / .glb) avatar manager ---------------- */
+
+  function hasNativeVrmBridge() {
+    return Boolean(
+      window.MinaNative &&
+        typeof window.MinaNative.pickVrmModel === "function" &&
+        typeof window.MinaNative.getVrmInfo === "function"
+    );
+  }
+
+  function formatVrmSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n >= 1024 * 1024) {
+      return (n / (1024 * 1024)).toFixed(1) + " MB";
+    }
+    if (n >= 1024) {
+      return Math.round(n / 1024) + " KB";
+    }
+    return n + " B";
+  }
+
+  function getSavedFraming() {
+    const raw = (localStorage.getItem(LS.vrmFraming) || "bust").toLowerCase();
+    return FRAMING_LABELS[raw] ? raw : "bust";
+  }
+
+  function setSavedFraming(mode) {
+    const safe = FRAMING_LABELS[mode] ? mode : "bust";
+    localStorage.setItem(LS.vrmFraming, safe);
+    const label = FRAMING_LABELS[safe];
+    $("callFrameBtn").textContent = label;
+    $("vrmPreviewFrameBtn").textContent = label;
+    return safe;
+  }
+
+  function isValidGlbHeader(buffer) {
+    if (!buffer || buffer.byteLength < 12) return false;
+    const b = new Uint8Array(buffer, 0, 4);
+    return String.fromCharCode(b[0], b[1], b[2], b[3]) === "glTF";
+  }
+
+  function updateVrmUi() {
+    const framingLabel = FRAMING_LABELS[getSavedFraming()];
+    $("callFrameBtn").textContent = framingLabel;
+    $("vrmPreviewFrameBtn").textContent = framingLabel;
+
+    if (vrmInfo.exists) {
+      $("vrmStatusLabel").textContent =
+        vrmInfo.name + (vrmInfo.size > 0 ? " (" + formatVrmSize(vrmInfo.size) + ")" : "");
+      $("pickVrmBtn").textContent = "Change .vrm";
+      $("previewVrmBtn").hidden = false;
+      $("removeVrmBtn").hidden = false;
+    } else {
+      $("vrmStatusLabel").textContent = "Heart avatar (no .vrm loaded)";
+      $("pickVrmBtn").textContent = "Load .vrm model";
+      $("previewVrmBtn").hidden = true;
+      $("removeVrmBtn").hidden = true;
+    }
+
+    callOverlay.classList.toggle("has-vrm", callHasActiveVrm);
+    $("callAvatar").hidden = callHasActiveVrm;
+    $("callFrameBtn").hidden = !callHasActiveVrm;
+    if (!callHasActiveVrm && $("callVrmLoading").hidden) {
+      $("vrmCanvas").hidden = true;
+    }
+    if (!callOverlay.hidden && liveSession) {
+      setCallUiState(liveSession.state);
+    }
+  }
+
+  async function detectSavedVrm() {
+    if (hasNativeVrmBridge()) {
+      try {
+        const raw = window.MinaNative.getVrmInfo();
+        const parsed = typeof raw === "string" ? JSON.parse(raw || "{}") : raw;
+        if (parsed && parsed.exists) {
+          vrmInfo = {
+            exists: true,
+            name: String(parsed.name || "model.vrm"),
+            size: Number(parsed.size) || 0,
+          };
+          vrmRevision++;
+        } else {
+          vrmInfo = { exists: false, name: "", size: 0 };
+        }
+      } catch {
+        vrmInfo = { exists: false, name: "", size: 0 };
+      }
+      updateVrmUi();
+      return;
+    }
+
+    if (VrmStage && typeof VrmStage.idbLoad === "function") {
+      try {
+        const rec = await VrmStage.idbLoad(VRM_IDB_KEY);
+        if (rec && rec.data && rec.data.byteLength >= 12) {
+          vrmInfo = {
+            exists: true,
+            name: String(rec.name || "model.vrm"),
+            size: Number(rec.size) || rec.data.byteLength,
+          };
+          vrmRevision++;
+        } else {
+          vrmInfo = { exists: false, name: "", size: 0 };
+        }
+      } catch {
+        vrmInfo = { exists: false, name: "", size: 0 };
+      }
+    }
+    updateVrmUi();
+  }
+
+  async function resolveVrmLoadUrl() {
+    if (hasNativeVrmBridge()) {
+      return {
+        url: "/__local/avatar.vrm?v=" + vrmRevision + "_" + Date.now(),
+        blobUrl: null,
+      };
+    }
+    if (VrmStage && typeof VrmStage.idbLoad === "function") {
+      const rec = await VrmStage.idbLoad(VRM_IDB_KEY);
+      if (rec && rec.data) {
+        const blobUrl = URL.createObjectURL(
+          new Blob([rec.data], { type: "model/gltf-binary" })
+        );
+        return { url: blobUrl, blobUrl };
+      }
+    }
+    return null;
+  }
+
+  function revokeBlobUrl(url) {
+    if (!url) return;
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function disposeCallVrmStage() {
+    callVrmLoadToken++;
+    if (callVrmStage) {
+      try {
+        callVrmStage.dispose();
+      } catch {
+        /* ignore */
+      }
+      callVrmStage = null;
+    }
+    revokeBlobUrl(callVrmBlobUrl);
+    callVrmBlobUrl = null;
+    callVrmLoadedRevision = -1;
+    callHasActiveVrm = false;
+    $("callVrmLoading").hidden = true;
+    $("vrmCanvas").hidden = true;
+    updateVrmUi();
+  }
+
+  async function ensureCallVrmLoaded() {
+    if (!vrmInfo.exists) {
+      callHasActiveVrm = false;
+      $("callVrmLoading").hidden = true;
+      updateVrmUi();
+      return false;
+    }
+    if (!VrmStage || !window.VrmVendor) {
+      return false;
+    }
+    if (typeof VrmStage.isWebGLSupported === "function" && !VrmStage.isWebGLSupported()) {
+      toast("3D avatar requires WebGL support on this device");
+      return false;
+    }
+
+    if (callVrmStage && callVrmLoadedRevision === vrmRevision) {
+      callHasActiveVrm = true;
+      $("vrmCanvas").hidden = false;
+      updateVrmUi();
+      callVrmStage.setFraming(getSavedFraming(), true);
+      callVrmStage.setState(liveSession ? liveSession.state : "connecting");
+      callVrmStage.start();
+      callVrmStage.resize();
+      return true;
+    }
+
+    const token = ++callVrmLoadToken;
+    const rev = vrmRevision;
+    closeVrmPreview();
+    $("vrmCanvas").hidden = false;
+    $("callVrmLoading").hidden = false;
+
+    let newBlobUrl = null;
+    try {
+      const resolved = await resolveVrmLoadUrl();
+      if (!resolved || !resolved.url) {
+        throw new Error("Saved .vrm model not found");
+      }
+      newBlobUrl = resolved.blobUrl;
+
+      if (token !== callVrmLoadToken || callOverlay.hidden) {
+        revokeBlobUrl(newBlobUrl);
+        return false;
+      }
+
+      if (!callVrmStage) {
+        callVrmStage = new VrmStage.VrmAvatarStage({
+          canvas: $("vrmCanvas"),
+          theme: "light",
+          onTap: () => {
+            if (liveSession && liveSession.state === "speaking") {
+              if (navigator.vibrate) navigator.vibrate(10);
+              liveSession.interrupt();
+            }
+          },
+        });
+      }
+
+      callVrmStage.resize();
+      await callVrmStage.loadFromUrl(resolved.url);
+
+      if (token !== callVrmLoadToken) {
+        revokeBlobUrl(newBlobUrl);
+        return false;
+      }
+
+      revokeBlobUrl(callVrmBlobUrl);
+      callVrmBlobUrl = newBlobUrl;
+      newBlobUrl = null;
+      callVrmLoadedRevision = rev;
+      callVrmStage.setFraming(getSavedFraming(), true);
+      callVrmStage.setState(liveSession ? liveSession.state : "connecting");
+
+      if (callOverlay.hidden) {
+        callVrmStage.pause();
+        return false;
+      }
+
+      callHasActiveVrm = true;
+      updateVrmUi();
+      callVrmStage.start();
+      callVrmStage.resize();
+      return true;
+    } catch (err) {
+      revokeBlobUrl(newBlobUrl);
+      if (token === callVrmLoadToken) {
+        callHasActiveVrm = false;
+        $("callVrmLoading").hidden = true;
+        updateVrmUi();
+        toast("Could not render 3D model: " + String((err && err.message) || err).slice(0, 70));
+      }
+      return false;
+    } finally {
+      if (token === callVrmLoadToken) {
+        $("callVrmLoading").hidden = true;
+        if (!callHasActiveVrm) {
+          $("vrmCanvas").hidden = true;
+        }
+      }
+    }
+  }
+
+  function triggerPickVrm() {
+    if (hasNativeVrmBridge()) {
+      try {
+        window.MinaNative.pickVrmModel();
+        return;
+      } catch (err) {
+        toast("Could not open picker: " + String((err && err.message) || err).slice(0, 65));
+        return;
+      }
+    }
+    $("vrmFileInput").click();
+  }
+
+  window.__onNativeVrmPicked = async function (ok, name, size, errMsg) {
+    if (!ok) {
+      const msg = String(errMsg || "").trim();
+      if (msg && msg.toLowerCase() !== "cancelled") {
+        toast(msg.slice(0, 95));
+      }
+      return;
+    }
+    vrmInfo = {
+      exists: true,
+      name: String(name || "model.vrm"),
+      size: Number(size) || 0,
+    };
+    vrmRevision++;
+    callVrmLoadedRevision = -1;
+    updateVrmUi();
+    toast("3D avatar ready: " + vrmInfo.name);
+    if (!callOverlay.hidden) {
+      await ensureCallVrmLoaded();
+    } else if (!vrmPreviewOverlay.hidden) {
+      await loadPreviewVrm();
+    }
+  };
+
+  async function handleBrowserVrmFileChange(e) {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!VrmStage || typeof VrmStage.idbSave !== "function") {
+      toast("3D avatar storage unavailable in this browser");
+      return;
+    }
+    try {
+      const buf = await file.arrayBuffer();
+      if (!isValidGlbHeader(buf)) {
+        toast("Invalid file — please choose a binary .vrm or .glb model");
+        return;
+      }
+      await VrmStage.idbSave(VRM_IDB_KEY, buf, file.name);
+      vrmInfo = {
+        exists: true,
+        name: file.name || "model.vrm",
+        size: buf.byteLength,
+      };
+      vrmRevision++;
+      callVrmLoadedRevision = -1;
+      updateVrmUi();
+      toast("3D avatar ready: " + vrmInfo.name);
+      if (!callOverlay.hidden) {
+        await ensureCallVrmLoaded();
+      } else if (!vrmPreviewOverlay.hidden) {
+        await loadPreviewVrm();
+      }
+    } catch (err) {
+      toast("Could not save .vrm model: " + String((err && err.message) || err).slice(0, 70));
+    }
+  }
+
+  async function removeVrmModel() {
+    try {
+      if (window.MinaNative && typeof window.MinaNative.clearVrmModel === "function") {
+        window.MinaNative.clearVrmModel();
+      } else if (VrmStage && typeof VrmStage.idbClear === "function") {
+        await VrmStage.idbClear(VRM_IDB_KEY);
+      }
+    } catch {
+      /* ignore cleanup errors */
+    }
+    vrmInfo = { exists: false, name: "", size: 0 };
+    vrmRevision++;
+    closeVrmPreview();
+    disposeCallVrmStage();
+    updateVrmUi();
+    toast("Removed 3D avatar — using heart avatar");
+  }
+
+  function stopPreviewVoiceTest() {
+    previewVoiceTestToken++;
+    if (previewSynthTimer) {
+      clearInterval(previewSynthTimer);
+      previewSynthTimer = null;
+    }
+    if (previewVoiceTesting) {
+      previewVoiceTesting = false;
+      Gemini.stopSpeech();
+    }
+    const btn = $("vrmPreviewTestVoiceBtn");
+    btn.textContent = "Test voice";
+    btn.classList.remove("active");
+    if (previewVrmStage) {
+      previewVrmStage.setAudioLevel(0);
+      previewVrmStage.setState("idle");
+    }
+  }
+
+  function runSyntheticLipSyncTest() {
+    if (previewSynthTimer) {
+      clearInterval(previewSynthTimer);
+      previewSynthTimer = null;
+    }
+    const startMs = Date.now();
+    const durationMs = 2800;
+    previewSynthTimer = setInterval(() => {
+      if (!previewVoiceTesting || vrmPreviewOverlay.hidden) {
+        stopPreviewVoiceTest();
+        return;
+      }
+      const elapsed = Date.now() - startMs;
+      if (elapsed >= durationMs) {
+        stopPreviewVoiceTest();
+        return;
+      }
+      const t = elapsed / 1000;
+      const phrase = Math.sin(t * 2.2) > -0.35 ? 1 : 0.1;
+      const syllable = 0.5 + 0.5 * Math.sin(t * 14.5 + Math.sin(t * 4.1));
+      const level = Math.max(0, Math.min(1, phrase * (0.2 + 0.65 * syllable)));
+      if (previewVrmStage) {
+        previewVrmStage.setAudioLevel(level);
+      }
+    }, 40);
+  }
+
+  async function togglePreviewVoiceTest() {
+    if (previewVoiceTesting) {
+      stopPreviewVoiceTest();
+      return;
+    }
+    previewVoiceTesting = true;
+    const token = ++previewVoiceTestToken;
+    const btn = $("vrmPreviewTestVoiceBtn");
+    btn.textContent = "Stop test";
+    btn.classList.add("active");
+    if (previewVrmStage) {
+      previewVrmStage.setState("speaking");
+    }
+
+    const key = getApiKey();
+    if (!key) {
+      toast("Testing lip-sync motion (add an API key to hear voice)");
+      runSyntheticLipSyncTest();
+      return;
+    }
+
+    try {
+      await Gemini.synthesizeSpeech({
+        apiKey: key,
+        text: "Hey, I'm Mina. How do my voice and expressions look?",
+        voiceName: getVoice(),
+      });
+      if (previewVoiceTesting && token === previewVoiceTestToken) {
+        stopPreviewVoiceTest();
+      }
+    } catch {
+      if (previewVoiceTesting && token === previewVoiceTestToken && !vrmPreviewOverlay.hidden) {
+        toast("Voice unavailable — showing sample lip-sync");
+        runSyntheticLipSyncTest();
+      }
+    }
+  }
+
+  async function loadPreviewVrm() {
+    const token = ++previewVrmLoadToken;
+    $("vrmPreviewModelName").textContent =
+      vrmInfo.name + (vrmInfo.size > 0 ? " · " + formatVrmSize(vrmInfo.size) : "");
+    $("vrmPreviewLoading").hidden = false;
+
+    let newBlobUrl = null;
+    try {
+      const resolved = await resolveVrmLoadUrl();
+      if (!resolved || !resolved.url) {
+        throw new Error("No saved .vrm model found");
+      }
+      newBlobUrl = resolved.blobUrl;
+
+      if (token !== previewVrmLoadToken || vrmPreviewOverlay.hidden) {
+        revokeBlobUrl(newBlobUrl);
+        return;
+      }
+
+      if (!previewVrmStage) {
+        previewVrmStage = new VrmStage.VrmAvatarStage({
+          canvas: $("vrmPreviewCanvas"),
+          theme: "light",
+        });
+      }
+
+      previewVrmStage.resize();
+      await previewVrmStage.loadFromUrl(resolved.url);
+
+      if (token !== previewVrmLoadToken || vrmPreviewOverlay.hidden) {
+        revokeBlobUrl(newBlobUrl);
+        return;
+      }
+
+      revokeBlobUrl(previewVrmBlobUrl);
+      previewVrmBlobUrl = newBlobUrl;
+      newBlobUrl = null;
+
+      previewVrmStage.setFraming(getSavedFraming(), true);
+      previewVrmStage.setState("idle");
+      previewVrmStage.start();
+      previewVrmStage.resize();
+    } catch (err) {
+      revokeBlobUrl(newBlobUrl);
+      if (token === previewVrmLoadToken) {
+        toast("Preview error: " + String((err && err.message) || err).slice(0, 75));
+        closeVrmPreview();
+      }
+    } finally {
+      if (token === previewVrmLoadToken) {
+        $("vrmPreviewLoading").hidden = true;
+      }
+    }
+  }
+
+  async function openVrmPreview() {
+    if (!vrmInfo.exists) {
+      toast("Load a .vrm or .glb model first");
+      return;
+    }
+    if (!VrmStage || !window.VrmVendor) {
+      toast("3D avatar engine unavailable");
+      return;
+    }
+    if (typeof VrmStage.isWebGLSupported === "function" && !VrmStage.isWebGLSupported()) {
+      toast("3D preview requires WebGL support on this device");
+      return;
+    }
+
+    // Keep mobile WebGL memory lean by releasing idle call stage before opening preview
+    if (!liveSession && callVrmStage) {
+      disposeCallVrmStage();
+    }
+
+    setSavedFraming(getSavedFraming());
+    vrmPreviewOverlay.hidden = false;
+
+    if (!previewUnsubAudioLevel && typeof Gemini.onAudioLevel === "function") {
+      previewUnsubAudioLevel = Gemini.onAudioLevel((lvl) => {
+        if (previewVrmStage && !vrmPreviewOverlay.hidden) {
+          previewVrmStage.setAudioLevel(lvl);
+        }
+      });
+    }
+
+    await loadPreviewVrm();
+  }
+
+  function closeVrmPreview() {
+    previewVrmLoadToken++;
+    stopPreviewVoiceTest();
+    if (previewUnsubAudioLevel) {
+      previewUnsubAudioLevel();
+      previewUnsubAudioLevel = null;
+    }
+    if (previewVrmStage) {
+      try {
+        previewVrmStage.dispose();
+      } catch {
+        /* ignore */
+      }
+      previewVrmStage = null;
+    }
+    revokeBlobUrl(previewVrmBlobUrl);
+    previewVrmBlobUrl = null;
+    $("vrmPreviewLoading").hidden = true;
+    vrmPreviewOverlay.hidden = true;
+  }
+
   /* ---------------- live call flow ---------------- */
 
   const CALL_LABELS = {
     connecting: "Connecting...",
     listening: "Listening...",
-    speaking: "Mina is speaking · tap heart to interrupt",
+    speaking: "Mina is speaking · tap to interrupt",
+    speakingHeart: "Mina is speaking · tap heart to interrupt",
     muted: "Muted",
     idle: "Ended",
   };
 
   function setCallUiState(state) {
     callOverlay.dataset.state = state;
-    $("callStatus").textContent = CALL_LABELS[state] || state;
+    const statusText =
+      state === "speaking"
+        ? callHasActiveVrm
+          ? CALL_LABELS.speaking
+          : CALL_LABELS.speakingHeart
+        : CALL_LABELS[state] || state;
+    $("callStatus").textContent = statusText;
     $("callAvatar").style.cursor = state === "speaking" ? "pointer" : "";
     const isMuted = state === "muted" || (liveSession && liveSession.muted);
     $("callMuteBtn").setAttribute("aria-pressed", isMuted ? "true" : "false");
     $("callMuteLabel").textContent = isMuted ? "Unmute" : "Mute";
+    if (callVrmStage) {
+      callVrmStage.setState(state);
+      if (state === "muted" || state === "connecting" || state === "idle") {
+        callVrmStage.setAudioLevel(0);
+      }
+    }
   }
 
   async function startCall() {
@@ -939,11 +1547,17 @@
     const apiKey = ensureApiKey();
     if (!apiKey) return;
 
+    closeVrmPreview();
     closeDrawer();
     $("callUserCaption").textContent = "";
     $("callMinaCaption").textContent = "";
     callOverlay.hidden = false;
     setCallUiState("connecting");
+    if (vrmInfo.exists) {
+      ensureCallVrmLoaded();
+    } else {
+      updateVrmUi();
+    }
 
     const liveSystem =
       buildSystem() +
@@ -955,6 +1569,11 @@
       systemInstruction: liveSystem,
       onState: (state) => {
         if (!callOverlay.hidden) setCallUiState(state);
+      },
+      onAudioLevel: (level) => {
+        if (callVrmStage && !callOverlay.hidden) {
+          callVrmStage.setAudioLevel(level);
+        }
       },
       onUserTranscript: (_chunk, full) => {
         $("callUserCaption").textContent = full ? "You: " + full : "";
@@ -998,6 +1617,12 @@
       liveSession = null;
       s.stop();
     }
+    if (callVrmStage) {
+      callVrmStage.setAudioLevel(0);
+      callVrmStage.setState("idle");
+      callVrmStage.pause();
+    }
+    $("callVrmLoading").hidden = true;
     callOverlay.hidden = true;
     setCallUiState("idle");
   }
@@ -1020,6 +1645,10 @@
   /* ---------------- Android hardware back bridge ---------------- */
 
   window.appBack = function () {
+    if (vrmPreviewOverlay && !vrmPreviewOverlay.hidden) {
+      closeVrmPreview();
+      return true;
+    }
     if (!callOverlay.hidden) {
       endCall();
       return true;
@@ -1036,6 +1665,7 @@
   (function boot() {
     syncViewportHeight();
     initSettings();
+    detectSavedVrm();
     bookRaw = formatBookRaw(book);
     if (history.length) {
       chatEl.innerHTML = "";

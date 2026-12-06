@@ -312,6 +312,51 @@
     return out;
   }
 
+  /** Compute normalized root-mean-square amplitude [0, 1] for Float32 (or Int16) PCM samples. */
+  function computePcm16Rms(f32) {
+    if (!f32 || !f32.length) return 0;
+    const isInt16 = typeof Int16Array !== "undefined" && f32 instanceof Int16Array;
+    let sumSq = 0;
+    let count = 0;
+    for (let i = 0; i < f32.length; i++) {
+      const raw = f32[i];
+      if (!Number.isFinite(raw)) continue;
+      const s = isInt16 ? raw / 32768 : raw;
+      sumSq += s * s;
+      count++;
+    }
+    if (count === 0) return 0;
+    const rms = Math.sqrt(sumSq / count);
+    if (!Number.isFinite(rms) || rms <= 0) return 0;
+    return rms > 1 ? 1 : rms;
+  }
+
+  const audioLevelListeners = new Set();
+
+  function emitAudioLevel(level) {
+    const num = Number(level);
+    const clamped = Number.isFinite(num) ? (num < 0 ? 0 : num > 1 ? 1 : num) : 0;
+    for (const fn of audioLevelListeners) {
+      try {
+        fn(clamped);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  function onAudioLevel(listener) {
+    if (typeof listener !== "function") return () => {};
+    audioLevelListeners.add(listener);
+    return () => {
+      audioLevelListeners.delete(listener);
+    };
+  }
+
+  root.__onMinaAudioLevel = function (level) {
+    emitAudioLevel(level);
+  };
+
   /* ---------------- Gemini REST: text generation ---------------- */
 
   function buildGeminiContents(history) {
@@ -536,9 +581,13 @@
         /* ignore */
       }
     }
+    emitAudioLevel(0);
     if (!activeTts) return;
     const current = activeTts;
     activeTts = null;
+    if (current.levelTimer) {
+      clearInterval(current.levelTimer);
+    }
     try {
       current.source && current.source.stop();
     } catch {
@@ -578,6 +627,7 @@
           if (done) return;
           done = true;
           clearTimeout(timer);
+          emitAudioLevel(0);
           if (activeTts && activeTts.resolve === finish) {
             activeTts = null;
           }
@@ -625,16 +675,46 @@
       const source = ctx.createBufferSource();
       source.buffer = audioBuffer;
       source.connect(ctx.destination);
+      const startTime = typeof ctx.currentTime === "number" ? ctx.currentTime : 0;
+      const channelSamples =
+        parsed && parsed.samples
+          ? parsed.samples
+          : typeof audioBuffer.getChannelData === "function"
+          ? audioBuffer.getChannelData(0)
+          : null;
+      const bufRate = audioBuffer.sampleRate || (parsed ? parsed.sampleRate : 24000);
+      const winLen = Math.max(128, Math.round(bufRate * 0.04));
+      let levelTimer = null;
+      if (channelSamples && channelSamples.length && audioLevelListeners.size > 0) {
+        const pushSlice = () => {
+          const elapsed = Math.max(0, (ctx.currentTime || 0) - startTime);
+          const startIdx = Math.floor(elapsed * bufRate);
+          if (startIdx >= channelSamples.length) {
+            emitAudioLevel(0);
+            return;
+          }
+          const endIdx = Math.min(channelSamples.length, startIdx + winLen);
+          const rms = computePcm16Rms(channelSamples.subarray(startIdx, endIdx));
+          emitAudioLevel(Math.min(1, rms * 2.0));
+        };
+        pushSlice();
+        levelTimer = setInterval(pushSlice, 40);
+      }
       let done = false;
       const finish = () => {
         if (done) return;
         done = true;
+        if (levelTimer) {
+          clearInterval(levelTimer);
+          levelTimer = null;
+        }
+        emitAudioLevel(0);
         if (activeTts && activeTts.source === source) {
           activeTts = null;
         }
         resolve({ played: true, native: false, durationMs });
       };
-      activeTts = { ctx, source, resolve: finish };
+      activeTts = { ctx, source, levelTimer, resolve: finish };
       source.onended = finish;
       source.start(0);
     });
@@ -748,7 +828,10 @@
       this.onMinaTranscript = opts.onMinaTranscript || (() => {});
       this.onTurnComplete = opts.onTurnComplete || (() => {});
       this.onAudioChunk = opts.onAudioChunk || (() => {});
+      this.onAudioLevel = typeof opts.onAudioLevel === "function" ? opts.onAudioLevel : (() => {});
       this.onError = opts.onError || (() => {});
+      this._unsubAudioLevel = null;
+      this._webLevelTimers = new Set();
 
       this.ws = null;
       this.micStream = null;
@@ -797,9 +880,33 @@
       this.echoTailUntilMs = 0;
       this.ignoringModelTurn = false;
       this._setState("connecting");
+      if (!this._unsubAudioLevel) {
+        this._unsubAudioLevel = onAudioLevel((lvl) => {
+          if (!this.stopped) {
+            try { this.onAudioLevel(lvl); } catch { /* ignore */ }
+          }
+        });
+      }
 
       await this._ensurePlayCtx();
       this._connectSocket();
+    }
+
+    _clearWebLevelTimers() {
+      for (const tid of this._webLevelTimers) {
+        clearTimeout(tid);
+      }
+      this._webLevelTimers.clear();
+    }
+
+    _pushAudioLevel(level) {
+      const num = Number(level);
+      const clamped = Number.isFinite(num) ? (num < 0 ? 0 : num > 1 ? 1 : num) : 0;
+      if (this._unsubAudioLevel) {
+        emitAudioLevel(clamped);
+      } else {
+        try { this.onAudioLevel(clamped); } catch { /* ignore */ }
+      }
     }
 
     async _ensurePlayCtx() {
@@ -1128,6 +1235,7 @@
         this.nativeSpeakTimer = setTimeout(() => {
           this.nativeSpeakTimer = null;
           this.nativePlayEndTime = 0;
+          this._pushAudioLevel(0);
           this.echoTailUntilMs = Math.max(this.echoTailUntilMs, Date.now() + 450);
           if (!this.stopped && this.setupDone && !this.modelGeneratingAudio) {
             this._setState(this.muted ? "muted" : "listening");
@@ -1159,8 +1267,30 @@
       if (this.nextPlayTime < now) {
         this.nextPlayTime = now + 0.02;
       }
-      src.start(this.nextPlayTime);
+      const startAt = this.nextPlayTime;
+      src.start(startAt);
       this.nextPlayTime += buf.duration;
+
+      const stepSamples = Math.max(128, Math.round(sampleRate * 0.04));
+      const baseDelayMs = Math.max(0, (startAt - now) * 1000);
+      for (let pos = 0; pos < f32.length; pos += stepSamples) {
+        const end = Math.min(f32.length, pos + stepSamples);
+        const rms = computePcm16Rms(f32.subarray(pos, end));
+        const scaled = Math.min(1, rms * 2.0);
+        const delayMs = baseDelayMs + (pos / sampleRate) * 1000;
+        if (delayMs <= 4) {
+          this._pushAudioLevel(scaled);
+        } else {
+          const tid = setTimeout(() => {
+            this._webLevelTimers.delete(tid);
+            if (!this.stopped && this.activeSources.has(src)) {
+              this._pushAudioLevel(scaled);
+            }
+          }, Math.round(delayMs));
+          this._webLevelTimers.add(tid);
+        }
+      }
+
       this.echoTailUntilMs = Math.max(
         this.echoTailUntilMs,
         Date.now() + Math.max(0, this.nextPlayTime - this.playCtx.currentTime) * 1000 + 450
@@ -1172,6 +1302,8 @@
       src.onended = () => {
         this.activeSources.delete(src);
         if (this.activeSources.size === 0 && !this.stopped && this.setupDone) {
+          this._clearWebLevelTimers();
+          this._pushAudioLevel(0);
           this.echoTailUntilMs = Math.max(this.echoTailUntilMs, Date.now() + 450);
           if (!this.modelGeneratingAudio) {
             this._setState(this.muted ? "muted" : "listening");
@@ -1199,6 +1331,7 @@
         clearTimeout(this.nativeSpeakTimer);
         this.nativeSpeakTimer = null;
       }
+      this._clearWebLevelTimers();
       this.nativePlayEndTime = 0;
       if (root.MinaNative && typeof root.MinaNative.stopAudio === "function") {
         try {
@@ -1213,6 +1346,7 @@
       }
       this.activeSources.clear();
       this.nextPlayTime = 0;
+      this._pushAudioLevel(0);
       if (!this.stopped && this.setupDone) {
         this._setState(this.muted ? "muted" : "listening");
       }
@@ -1300,6 +1434,12 @@
         try { this.playCtx.close(); } catch { /* ignore */ }
         this.playCtx = null;
       }
+      if (this._unsubAudioLevel) {
+        this._unsubAudioLevel();
+        this._unsubAudioLevel = null;
+      }
+      emitAudioLevel(0);
+      try { this.onAudioLevel(0); } catch { /* ignore */ }
       this._setState("idle");
     }
   }
@@ -1316,6 +1456,8 @@
     float32ToPcm16Base64,
     pcm16Base64ToFloat32,
     resampleFloat32,
+    computePcm16Rms,
+    onAudioLevel,
     parseWavOrPcm16,
     playInlineAudio,
     generateReply,

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
@@ -11,6 +12,7 @@ const ROOT = path.resolve(__dirname, "..");
 
 const brain = require(path.join(ROOT, "www", "js", "mina-brain.js"));
 const gemini = require(path.join(ROOT, "www", "js", "gemini.js"));
+const vrmStage = require(path.join(ROOT, "www", "js", "vrm-stage.js"));
 
 test("stripReasoning strips <think>...</think> and unclosed tags", () => {
   assert.equal(
@@ -108,9 +110,12 @@ test("FALLBACK_MODELS puts fast gemini-3.5-flash first and TTS_MODELS has 4 mode
 
 test("ZERO personal memory & ZERO embedded API key across Mina", () => {
   assert.equal(brain.MINA_DEFAULT_KEY, undefined);
-  assert.equal(brain.MINA_APP_VERSION, "1.0.3");
-  assert.equal(brain.MINA_VERSION_CODE, 4);
+  assert.equal(brain.MINA_APP_VERSION, "1.1.0");
+  assert.equal(brain.MINA_VERSION_CODE, 5);
   assert.equal(brain.MINA_GITHUB_REPO, "DALI951/mina");
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+  assert.equal(pkg.version, "1.1.0");
 
   assert.equal(brain.MINA_SEED_BOOK.profile.length, 0);
   assert.equal(brain.MINA_SEED_BOOK.tuning.length, 0);
@@ -150,6 +155,8 @@ test("ZERO personal memory & ZERO embedded API key across Mina", () => {
 
   const allFiles = collectAllFiles(ROOT);
   assert.ok(allFiles.length >= 15, `Expected to audit all project files, found ${allFiles.length}`);
+  assert.ok(allFiles.some((f) => f.rel === "www/js/vrm-stage.js"), "Privacy scan must include www/js/vrm-stage.js");
+  assert.ok(allFiles.some((f) => f.rel === "www/js/vrm-vendor.js"), "Privacy scan must include www/js/vrm-vendor.js");
 
   const forbiddenPatterns = [
     /AQ\.Ab8RN6/i,
@@ -316,6 +323,13 @@ test("DOM integrity, API key gate, warm ivory theme, autoSpeak ON, and auto-expa
     "callOverlay",
     "callAvatar",
     "callMinaCaption",
+    "vrmCanvas",
+    "pickVrmBtn",
+    "removeVrmBtn",
+    "previewVrmBtn",
+    "callPickVrmBtn",
+    "callFrameBtn",
+    "vrmPreviewOverlay",
   ]) {
     assert.ok(htmlIds.has(requiredId), `Expected #${requiredId} in www/index.html`);
   }
@@ -328,7 +342,7 @@ test("DOM integrity, API key gate, warm ivory theme, autoSpeak ON, and auto-expa
   assert.match(appJs, /compositionend/);
 });
 
-test("Android integrity: keystore/mina.jks, build.gradle v1.0.3, MinaNative, clipboard bridge, safe IME insets, STREAM_MUSIC, DAC echo gate, and light status bar", () => {
+test("Android integrity: keystore/mina.jks, build.gradle v1.1.0, MinaNative, VRM bridge, clipboard bridge, safe IME insets, STREAM_MUSIC, DAC echo gate, and light status bar", () => {
   const keystorePath = path.join(ROOT, "keystore", "mina.jks");
   assert.ok(fs.existsSync(keystorePath), "keystore/mina.jks must exist");
   assert.ok(fs.statSync(keystorePath).size > 500, "keystore/mina.jks must be non-empty");
@@ -336,14 +350,15 @@ test("Android integrity: keystore/mina.jks, build.gradle v1.0.3, MinaNative, cli
   const buildGradle = fs.readFileSync(path.join(ROOT, "build.gradle"), "utf8");
   assert.match(buildGradle, /namespace\s+'com\.dali951\.mina'/);
   assert.match(buildGradle, /applicationId\s+'com\.dali951\.mina'/);
-  assert.match(buildGradle, /versionCode\s+4\b/);
-  assert.match(buildGradle, /versionName\s+'1\.0\.3'/);
+  assert.match(buildGradle, /versionCode\s+5\b/);
+  assert.match(buildGradle, /versionName\s+'1\.1\.0'/);
   assert.match(buildGradle, /keystore\/mina\.jks/);
 
   const manifest = fs.readFileSync(path.join(ROOT, "src", "main", "AndroidManifest.xml"), "utf8");
   assert.match(manifest, /com\.dali951\.mina\.fileprovider/);
   assert.match(manifest, /android\.permission\.RECORD_AUDIO/);
   assert.match(manifest, /android\.permission\.REQUEST_INSTALL_PACKAGES/);
+  assert.match(manifest, /hardwareAccelerated="true"/);
 
   const stylesXml = fs.readFileSync(path.join(ROOT, "src", "main", "res", "values", "styles.xml"), "utf8");
   assert.match(stylesXml, /windowLightStatusBar">true</);
@@ -353,8 +368,16 @@ test("Android integrity: keystore/mina.jks, build.gradle v1.0.3, MinaNative, cli
     "utf8"
   );
   assert.match(mainActivity, /package com\.dali951\.mina;/);
+  assert.match(mainActivity, /APP_VERSION\s*=\s*"1\.1\.0"/);
+  assert.match(mainActivity, /APP_VERSION_CODE\s*=\s*5\b/);
   assert.match(mainActivity, /mina\.androidplatform\.net/);
   assert.match(mainActivity, /addJavascriptInterface\(new MinaNativeBridge\(\),\s*"MinaNative"\)/);
+  assert.match(mainActivity, /pickVrmModel/);
+  assert.match(mainActivity, /getVrmInfo/);
+  assert.match(mainActivity, /clearVrmModel/);
+  assert.match(mainActivity, /\/__local\/avatar\.vrm/);
+  assert.match(mainActivity, /onShowFileChooser/);
+  assert.match(mainActivity, /__onMinaAudioLevel/);
   assert.match(mainActivity, /public String readClipboard\s*\(\s*\)/);
   assert.match(mainActivity, /ClipboardManager/);
   assert.match(mainActivity, /setDecorFitsSystemWindows\(false\)/);
@@ -368,4 +391,36 @@ test("Android integrity: keystore/mina.jks, build.gradle v1.0.3, MinaNative, cli
   assert.match(mainActivity, /getPlaybackHeadPosition\s*\(\s*\)/);
   assert.match(mainActivity, /AudioManager\.STREAM_MUSIC/);
   assert.match(mainActivity, /#FAF6F2/i);
+});
+
+test("VRM bundle syntax, lip-sync weights & computePcm16Rms", () => {
+  const vendorPath = path.join(ROOT, "www", "js", "vrm-vendor.js");
+  const stagePath = path.join(ROOT, "www", "js", "vrm-stage.js");
+  assert.ok(fs.existsSync(vendorPath), "www/js/vrm-vendor.js must exist");
+  assert.ok(fs.existsSync(stagePath), "www/js/vrm-stage.js must exist");
+  assert.ok(fs.statSync(vendorPath).size > 100_000, "vrm-vendor.js must be non-empty bundle");
+  assert.ok(fs.statSync(stagePath).size > 1_000, "vrm-stage.js must be non-empty");
+
+  execFileSync(process.execPath, ["--check", vendorPath], { stdio: "pipe" });
+  execFileSync(process.execPath, ["--check", stagePath], { stdio: "pipe" });
+
+  const silentWeights = vrmStage.computeLipSyncWeights(0, 0);
+  for (const [k, v] of Object.entries(silentWeights)) {
+    assert.ok(Math.abs(v) < 1e-3, `Expected silent weight ${k} ~0, got ${v}`);
+  }
+  const loudWeights = vrmStage.computeLipSyncWeights(0.8, 0.5);
+  assert.ok(
+    loudWeights.aa > 0 && loudWeights.aa <= 1,
+    `Expected positive aa weight in (0, 1], got ${loudWeights.aa}`
+  );
+
+  const silence = new Float32Array(256);
+  assert.equal(gemini.computePcm16Rms(silence), 0);
+
+  const sine = new Float32Array(480);
+  for (let i = 0; i < sine.length; i++) {
+    sine[i] = 0.8 * Math.sin((2 * Math.PI * 440 * i) / 24000);
+  }
+  const sineRms = gemini.computePcm16Rms(sine);
+  assert.ok(sineRms > 0.3, `Expected loud sine RMS > 0.3, got ${sineRms}`);
 });

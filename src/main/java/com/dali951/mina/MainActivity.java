@@ -11,6 +11,7 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Rect;
@@ -25,6 +26,7 @@ import android.media.audiofx.NoiseSuppressor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.util.Base64;
 import android.view.View;
@@ -36,6 +38,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -72,15 +75,25 @@ import javax.net.ssl.HttpsURLConnection;
 public class MainActivity extends Activity {
     private static final String APP_HOST = "mina.androidplatform.net";
     private static final String START_URL = "https://" + APP_HOST + "/";
-    private static final String APP_VERSION = "1.0.3";
-    private static final int APP_VERSION_CODE = 4;
+    private static final String APP_VERSION = "1.1.0";
+    private static final int APP_VERSION_CODE = 5;
     private static final int REQ_RECORD_AUDIO = 1001;
+    private static final int REQ_PICK_VRM = 1002;
+    private static final int REQ_FILE_CHOOSER = 1003;
+    private static final String VRM_FILE_NAME = "avatar.vrm";
+    private static final String VRM_TMP_NAME = "avatar.vrm.tmp";
+    private static final String VRM_META_NAME = "avatar.name";
+    private static final String VRM_LOCAL_PATH = "/__local/avatar.vrm";
+    private static final long AUDIO_LEVEL_THROTTLE_MS = 40L;
     private static final int TTS_SAMPLE_RATE = 24000;
     private static final int MIC_SAMPLE_RATE = 16000;
 
     private FrameLayout rootLayout;
     private WebView web;
     private PermissionRequest pendingAudioRequest;
+    private ValueCallback<Uri[]> pendingFileChooserCallback;
+    private volatile long lastAudioLevelPushMs = 0L;
+    private volatile float lastAudioLevelSent = 0f;
     private final ExecutorService bgExecutor = Executors.newCachedThreadPool();
     private final ExecutorService audioExecutor = Executors.newSingleThreadExecutor();
     private final Object audioTrackLock = new Object();
@@ -160,6 +173,7 @@ public class MainActivity extends Activity {
         settings.setDatabaseEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setAllowFileAccess(true);
+        settings.setAllowContentAccess(true);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
 
         web.addJavascriptInterface(new MinaNativeBridge(), "MinaNative");
@@ -399,6 +413,224 @@ public class MainActivity extends Activity {
 
     @SuppressWarnings("deprecation")
     @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_FILE_CHOOSER) {
+            ValueCallback<Uri[]> cb = pendingFileChooserCallback;
+            pendingFileChooserCallback = null;
+            if (cb != null) {
+                Uri[] results = null;
+                if (resultCode == RESULT_OK && data != null) {
+                    results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+                    if (results == null && data.getData() != null) {
+                        results = new Uri[]{data.getData()};
+                    }
+                }
+                try {
+                    cb.onReceiveValue(results);
+                } catch (Exception ignored) {
+                }
+            }
+            return;
+        }
+        if (requestCode == REQ_PICK_VRM) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                notifyNativeVrmPicked(false, "", 0L, "");
+                return;
+            }
+            final Uri uri = data.getData();
+            bgExecutor.execute(() -> importVrmFromUri(uri));
+        }
+    }
+
+    private String queryDisplayName(Uri uri) {
+        String fallback = "model.vrm";
+        if (uri == null) {
+            return fallback;
+        }
+        Cursor cursor = null;
+        try {
+            cursor = getContentResolver().query(
+                    uri,
+                    new String[]{OpenableColumns.DISPLAY_NAME},
+                    null,
+                    null,
+                    null
+            );
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String name = cursor.getString(idx);
+                    if (name != null && !name.trim().isEmpty()) {
+                        return name.trim();
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (cursor != null) {
+                try {
+                    cursor.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        String lastSeg = uri.getLastPathSegment();
+        if (lastSeg != null) {
+            int slash = lastSeg.lastIndexOf('/');
+            String base = slash >= 0 ? lastSeg.substring(slash + 1) : lastSeg;
+            if (!base.trim().isEmpty()) {
+                return base.trim();
+            }
+        }
+        return fallback;
+    }
+
+    private String readSavedVrmName() {
+        File nameFile = new File(getFilesDir(), VRM_META_NAME);
+        if (!nameFile.exists() || !nameFile.isFile()) {
+            return "model.vrm";
+        }
+        try (FileInputStream fis = new FileInputStream(nameFile)) {
+            String raw = new String(readAllBytes(fis), StandardCharsets.UTF_8).trim();
+            return raw.isEmpty() ? "model.vrm" : raw;
+        } catch (Exception e) {
+            return "model.vrm";
+        }
+    }
+
+    private void importVrmFromUri(Uri uri) {
+        File tmpFile = new File(getFilesDir(), VRM_TMP_NAME);
+        File finalFile = new File(getFilesDir(), VRM_FILE_NAME);
+        File nameFile = new File(getFilesDir(), VRM_META_NAME);
+        try {
+            String displayName = queryDisplayName(uri);
+            byte[] header = new byte[4];
+            int headerRead = 0;
+            long totalBytes = 0L;
+
+            try (InputStream is = getContentResolver().openInputStream(uri)) {
+                if (is == null) {
+                    throw new IOException("Could not open selected file.");
+                }
+                try (FileOutputStream fos = new FileOutputStream(tmpFile)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        if (headerRead < 4) {
+                            int need = Math.min(4 - headerRead, n);
+                            System.arraycopy(buf, 0, header, headerRead, need);
+                            headerRead += need;
+                        }
+                        fos.write(buf, 0, n);
+                        totalBytes += n;
+                    }
+                    fos.flush();
+                }
+            }
+
+            if (headerRead < 4
+                    || totalBytes < 12
+                    || header[0] != 'g'
+                    || header[1] != 'l'
+                    || header[2] != 'T'
+                    || header[3] != 'F') {
+                if (tmpFile.exists()) {
+                    tmpFile.delete();
+                }
+                notifyNativeVrmPicked(
+                        false,
+                        "",
+                        0L,
+                        "Invalid model file. Please select a binary glTF (.vrm or .glb) avatar."
+                );
+                return;
+            }
+
+            if (!tmpFile.renameTo(finalFile)) {
+                if (finalFile.exists() && !finalFile.delete()) {
+                    throw new IOException("Could not replace existing avatar file.");
+                }
+                if (!tmpFile.renameTo(finalFile)) {
+                    throw new IOException("Could not save avatar file.");
+                }
+            }
+
+            try (FileOutputStream nameOut = new FileOutputStream(nameFile)) {
+                nameOut.write(displayName.getBytes(StandardCharsets.UTF_8));
+                nameOut.flush();
+            }
+
+            notifyNativeVrmPicked(true, displayName, finalFile.length(), "");
+        } catch (Exception e) {
+            if (tmpFile.exists()) {
+                tmpFile.delete();
+            }
+            String msg = e.getMessage() != null ? e.getMessage() : "Failed to load .vrm model.";
+            notifyNativeVrmPicked(false, "", 0L, msg);
+        }
+    }
+
+    private void notifyNativeVrmPicked(final boolean ok, final String name, final long size, final String error) {
+        runOnUiThread(() -> {
+            if (web != null) {
+                String js = "window.__onNativeVrmPicked && window.__onNativeVrmPicked("
+                        + ok + ", " + jsQuote(name) + ", " + size + ", " + jsQuote(error) + ")";
+                web.evaluateJavascript(js, null);
+            }
+        });
+    }
+
+    private static float computePcm16Rms(byte[] pcm, int offset, int length) {
+        if (pcm == null || length < 2 || offset < 0 || offset >= pcm.length) {
+            return 0f;
+        }
+        int avail = Math.min(pcm.length - offset, length) & ~1;
+        int samples = avail / 2;
+        if (samples <= 0) {
+            return 0f;
+        }
+        int end = offset + avail;
+        double sumSq = 0.0;
+        for (int i = offset; i + 1 < end; i += 2) {
+            int lo = pcm[i] & 0xFF;
+            int hi = pcm[i + 1];
+            int sample = (hi << 8) | lo;
+            double norm = sample / 32768.0;
+            sumSq += norm * norm;
+        }
+        double rms = Math.sqrt(sumSq / samples);
+        if (rms <= 0.0 || Double.isNaN(rms)) {
+            return 0f;
+        }
+        return (float) Math.min(1.0, rms);
+    }
+
+    private void pushAudioLevel(final float rawLevel, final boolean force) {
+        final float clamped = Float.isFinite(rawLevel)
+                ? Math.max(0f, Math.min(1f, rawLevel))
+                : 0f;
+        long now = System.currentTimeMillis();
+        if (!force && (now - lastAudioLevelPushMs) < AUDIO_LEVEL_THROTTLE_MS) {
+            return;
+        }
+        lastAudioLevelPushMs = now;
+        lastAudioLevelSent = clamped;
+        final String formatted = clamped <= 0.0001f
+                ? "0"
+                : String.format(Locale.US, "%.4f", clamped);
+        runOnUiThread(() -> {
+            if (web != null) {
+                web.evaluateJavascript(
+                        "window.__onMinaAudioLevel && window.__onMinaAudioLevel(" + formatted + ")",
+                        null
+                );
+            }
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
     public void onBackPressed() {
         if (web == null) {
             super.onBackPressed();
@@ -425,6 +657,13 @@ public class MainActivity extends Activity {
         if (pendingAudioRequest != null) {
             pendingAudioRequest.deny();
             pendingAudioRequest = null;
+        }
+        if (pendingFileChooserCallback != null) {
+            try {
+                pendingFileChooserCallback.onReceiveValue(null);
+            } catch (Exception ignored) {
+            }
+            pendingFileChooserCallback = null;
         }
         if (web != null) {
             web.destroy();
@@ -504,6 +743,7 @@ public class MainActivity extends Activity {
             totalPcmFramesWritten = 0;
             speakerTailUntilMs = System.currentTimeMillis() + 120L;
         }
+        pushAudioLevel(0f, true);
     }
 
     @SuppressLint("InlinedApi")
@@ -656,6 +896,8 @@ public class MainActivity extends Activity {
                         if (validBytes > 0) {
                             if (shouldGateMicForSpeakerEcho()) {
                                 Arrays.fill(buf, 0, validBytes, (byte) 0);
+                            } else if (lastAudioLevelSent > 0f && (System.currentTimeMillis() - lastAudioLevelPushMs) > 220L) {
+                                pushAudioLevel(0f, true);
                             }
                             final String b64 = Base64.encodeToString(buf, 0, validBytes, Base64.NO_WRAP);
                             runOnUiThread(() -> {
@@ -867,6 +1109,56 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void pickVrmModel() {
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("*/*");
+                    startActivityForResult(intent, REQ_PICK_VRM);
+                } catch (Exception e) {
+                    String msg = e.getMessage() != null ? e.getMessage() : "Could not open file picker";
+                    notifyNativeVrmPicked(false, "", 0L, msg);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String getVrmInfo() {
+            try {
+                File vrmFile = new File(getFilesDir(), VRM_FILE_NAME);
+                if (!vrmFile.exists() || !vrmFile.isFile() || vrmFile.length() < 12) {
+                    return "{\"exists\":false}";
+                }
+                JSONObject obj = new JSONObject();
+                obj.put("exists", true);
+                obj.put("name", readSavedVrmName());
+                obj.put("size", vrmFile.length());
+                return obj.toString();
+            } catch (Exception e) {
+                return "{\"exists\":false}";
+            }
+        }
+
+        @JavascriptInterface
+        public boolean clearVrmModel() {
+            boolean ok = true;
+            File vrmFile = new File(getFilesDir(), VRM_FILE_NAME);
+            File tmpFile = new File(getFilesDir(), VRM_TMP_NAME);
+            File nameFile = new File(getFilesDir(), VRM_META_NAME);
+            if (vrmFile.exists() && !vrmFile.delete()) {
+                ok = false;
+            }
+            if (tmpFile.exists()) {
+                tmpFile.delete();
+            }
+            if (nameFile.exists() && !nameFile.delete()) {
+                ok = false;
+            }
+            return ok;
+        }
+
+        @JavascriptInterface
         public void playAudioBase64(final String b64, final String mimeType) {
             stopInternalAudio();
             final long gen = audioGeneration;
@@ -919,9 +1211,11 @@ public class MainActivity extends Activity {
                     if (track != null && pcmLength > 0) {
                         speakerTailUntilMs = System.currentTimeMillis() + 450L;
                         int written = 0;
-                        int chunkSize = 4096;
+                        int chunkSize = 2048;
                         while (written < pcmLength && gen == audioGeneration) {
                             int toWrite = Math.min(chunkSize, pcmLength - written);
+                            float rms = computePcm16Rms(raw, pcmOffset + written, toWrite);
+                            pushAudioLevel(Math.min(1f, rms * 2.0f), false);
                             int res = track.write(raw, pcmOffset + written, toWrite);
                             if (res <= 0) {
                                 break;
@@ -941,6 +1235,7 @@ public class MainActivity extends Activity {
                 } catch (Exception ignored) {
                 } finally {
                     if (gen == audioGeneration) {
+                        pushAudioLevel(0f, true);
                         runOnUiThread(() -> {
                             if (web != null) {
                                 web.evaluateJavascript(
@@ -974,9 +1269,11 @@ public class MainActivity extends Activity {
                     }
                     speakerTailUntilMs = System.currentTimeMillis() + 450L;
                     int offset = 0;
-                    int chunkSize = 4096;
+                    int chunkSize = 2048;
                     while (offset < pcmLength && gen == audioGeneration) {
                         int toWrite = Math.min(chunkSize, pcmLength - offset);
+                        float rms = computePcm16Rms(pcm, offset, toWrite);
+                        pushAudioLevel(Math.min(1f, rms * 2.0f), false);
                         int res = track.write(pcm, offset, toWrite);
                         if (res <= 0) {
                             break;
@@ -1129,6 +1426,43 @@ public class MainActivity extends Activity {
 
     private class MinaWebChromeClient extends WebChromeClient {
         @Override
+        public boolean onShowFileChooser(
+                WebView webView,
+                ValueCallback<Uri[]> filePathCallback,
+                FileChooserParams fileChooserParams
+        ) {
+            if (pendingFileChooserCallback != null) {
+                try {
+                    pendingFileChooserCallback.onReceiveValue(null);
+                } catch (Exception ignored) {
+                }
+                pendingFileChooserCallback = null;
+            }
+            pendingFileChooserCallback = filePathCallback;
+            try {
+                Intent intent;
+                if (fileChooserParams != null) {
+                    intent = fileChooserParams.createIntent();
+                } else {
+                    intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("*/*");
+                }
+                startActivityForResult(intent, REQ_FILE_CHOOSER);
+                return true;
+            } catch (Exception e) {
+                if (pendingFileChooserCallback != null) {
+                    try {
+                        pendingFileChooserCallback.onReceiveValue(null);
+                    } catch (Exception ignored) {
+                    }
+                    pendingFileChooserCallback = null;
+                }
+                return false;
+            }
+        }
+
+        @Override
         public void onPermissionRequest(PermissionRequest request) {
             runOnUiThread(() -> {
                 boolean wantsAudio = false;
@@ -1165,7 +1499,25 @@ public class MainActivity extends Activity {
                 return null;
             }
 
-            String assetPath = normalizeAssetPath(uri.getPath());
+            String rawPath = uri.getPath();
+            if (VRM_LOCAL_PATH.equals(rawPath)) {
+                File vrmFile = new File(getFilesDir(), VRM_FILE_NAME);
+                if (!vrmFile.exists() || !vrmFile.isFile() || vrmFile.length() < 12) {
+                    return notFoundResponse();
+                }
+                try {
+                    FileInputStream fis = new FileInputStream(vrmFile);
+                    Map<String, String> headers = new HashMap<>();
+                    headers.put("Cache-Control", "no-store");
+                    headers.put("Access-Control-Allow-Origin", "*");
+                    headers.put("Content-Length", String.valueOf(vrmFile.length()));
+                    return new WebResourceResponse("model/gltf-binary", null, 200, "OK", headers, fis);
+                } catch (IOException e) {
+                    return notFoundResponse();
+                }
+            }
+
+            String assetPath = normalizeAssetPath(rawPath);
             if (assetPath == null) {
                 return notFoundResponse();
             }
@@ -1247,6 +1599,9 @@ public class MainActivity extends Activity {
         }
         if (lower.endsWith(".svg")) {
             return "image/svg+xml";
+        }
+        if (lower.endsWith(".vrm") || lower.endsWith(".glb")) {
+            return "model/gltf-binary";
         }
         return "application/octet-stream";
     }
