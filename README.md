@@ -23,4 +23,4 @@ npm run icons
 
 ## Building the APK
 
-Pushes to `main` or `v*` tags automatically run `npm test`, build the signed Android APK via GitHub Actions, and publish `mina-v1.1.0.apk` and `mina-latest.apk` to GitHub Releases.
+Pushes to `main` or `v*` tags automatically run `npm test`, build the signed Android APK via GitHub Actions, and publish `mina-v1.1.1.apk` and `mina-latest.apk` to GitHub Releases.

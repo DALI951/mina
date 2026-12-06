@@ -4,8 +4,8 @@
 (function (root) {
   "use strict";
 
-  root.MINA_APP_VERSION = "1.1.0";
-  root.MINA_VERSION_CODE = 5;
+  root.MINA_APP_VERSION = "1.1.1";
+  root.MINA_VERSION_CODE = 6;
   root.MINA_GITHUB_REPO = "DALI951/mina";
 
   root.MINA_VOICES = [

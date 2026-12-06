@@ -850,6 +850,7 @@
       this.modelGeneratingAudio = false;
       this.echoTailUntilMs = 0;
       this.ignoringModelTurn = false;
+      this._silentPcmCache = new Map();
 
       this.muted = false;
       this.stopped = false;
@@ -879,6 +880,13 @@
       this.modelGeneratingAudio = false;
       this.echoTailUntilMs = 0;
       this.ignoringModelTurn = false;
+      if (root.MinaNative && typeof root.MinaNative.setEchoGateEnabled === "function") {
+        try {
+          root.MinaNative.setEchoGateEnabled(!this.allowSpeakerBargeIn);
+        } catch {
+          /* ignore */
+        }
+      }
       this._setState("connecting");
       if (!this._unsubAudioLevel) {
         this._unsubAudioLevel = onAudioLevel((lvl) => {
@@ -964,8 +972,12 @@
                 startOfSpeechSensitivity: "START_SENSITIVITY_LOW",
                 endOfSpeechSensitivity: "END_SENSITIVITY_LOW",
                 prefixPaddingMs: 40,
-                silenceDurationMs: 500,
+                silenceDurationMs: 650,
               },
+              activityHandling:
+                this.allowSpeakerBargeIn === true
+                  ? "START_OF_ACTIVITY_INTERRUPTS"
+                  : "NO_INTERRUPTION",
             },
             inputAudioTranscription: {},
             outputAudioTranscription: {},
@@ -1006,24 +1018,36 @@
       };
     }
 
+    /** Enable or disable speakerphone barge-in and sync native Android echo gate. */
+    setAllowSpeakerBargeIn(bool) {
+      this.allowSpeakerBargeIn = Boolean(bool);
+      if (root.MinaNative && typeof root.MinaNative.setEchoGateEnabled === "function") {
+        try {
+          root.MinaNative.setEchoGateEnabled(!this.allowSpeakerBargeIn);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+
     /** Return true when speakerphone echo gate should replace mic frames with clean zero PCM. */
     isEchoGated() {
       if (this.allowSpeakerBargeIn === true) return false;
+      let nativeBusy = false;
       try {
-        if (
+        nativeBusy = Boolean(
           root.MinaNative &&
-          typeof root.MinaNative.isHeadsetConnected === "function" &&
-          root.MinaNative.isHeadsetConnected()
-        ) {
-          return false;
-        }
+            typeof root.MinaNative.isSpeakerBusy === "function" &&
+            root.MinaNative.isSpeakerBusy()
+        );
       } catch {
-        /* ignore bridge errors */
+        nativeBusy = false;
       }
       return (
         this.state === "speaking" ||
         Boolean(this.modelGeneratingAudio) ||
-        Date.now() < this.echoTailUntilMs
+        Date.now() < this.echoTailUntilMs ||
+        nativeBusy
       );
     }
 
@@ -1035,7 +1059,14 @@
       let payloadB64 = b64;
       if (!(opts && opts.bypassEchoGate === true) && this.isEchoGated()) {
         const sampleCount = Math.max(160, Math.floor(base64ToBytes(b64).length / 2));
-        payloadB64 = float32ToPcm16Base64(new Float32Array(sampleCount));
+        payloadB64 = this._silentPcmCache.get(sampleCount);
+        if (!payloadB64) {
+          payloadB64 = bytesToBase64(new Uint8Array(sampleCount * 2));
+          if (this._silentPcmCache.size > 16) {
+            this._silentPcmCache.clear();
+          }
+          this._silentPcmCache.set(sampleCount, payloadB64);
+        }
       }
       this.ws.send(
         JSON.stringify({
@@ -1054,8 +1085,10 @@
       if (msg.setupComplete && !this.setupDone) {
         this.setupDone = true;
         await this._startMic();
-        this._setState(this.muted ? "muted" : "listening");
         if (!this.stopped && this.ws && this.ws.readyState === 1) {
+          this.modelGeneratingAudio = true;
+          this.echoTailUntilMs = Math.max(this.echoTailUntilMs, Date.now() + 3000);
+          this._setState("speaking");
           this.ws.send(
             JSON.stringify({
               clientContent: {
@@ -1073,6 +1106,8 @@
               },
             })
           );
+        } else {
+          this._setState(this.muted ? "muted" : "listening");
         }
         return;
       }
@@ -1083,7 +1118,7 @@
       if (sc.interrupted === true) {
         this.ignoringModelTurn = false;
         this.modelGeneratingAudio = false;
-        this.echoTailUntilMs = 0;
+        this.echoTailUntilMs = Math.max(this.echoTailUntilMs, Date.now() + 450);
         this._interruptPlayback();
       }
 
@@ -1226,21 +1261,40 @@
         } else {
           this.nativePlayEndTime += chunkDurationMs;
         }
-        this.echoTailUntilMs = Math.max(this.echoTailUntilMs, this.nativePlayEndTime + 450);
+        this.echoTailUntilMs = Math.max(this.echoTailUntilMs, this.nativePlayEndTime + 1100);
         const remainingMs = Math.max(60, this.nativePlayEndTime - nowMs + 80);
         if (this.nativeSpeakTimer) {
           clearTimeout(this.nativeSpeakTimer);
         }
         this._setState("speaking");
-        this.nativeSpeakTimer = setTimeout(() => {
+        const pollNativeDrain = () => {
           this.nativeSpeakTimer = null;
+          if (this.stopped || !this.setupDone) {
+            this.nativePlayEndTime = 0;
+            return;
+          }
+          let speakerBusy = false;
+          try {
+            speakerBusy = Boolean(
+              root.MinaNative &&
+                typeof root.MinaNative.isSpeakerBusy === "function" &&
+                root.MinaNative.isSpeakerBusy()
+            );
+          } catch {
+            speakerBusy = false;
+          }
+          if (speakerBusy || this.modelGeneratingAudio || Date.now() < this.echoTailUntilMs) {
+            if (!speakerBusy && !this.modelGeneratingAudio) {
+              this._pushAudioLevel(0);
+            }
+            this.nativeSpeakTimer = setTimeout(pollNativeDrain, 150);
+            return;
+          }
           this.nativePlayEndTime = 0;
           this._pushAudioLevel(0);
-          this.echoTailUntilMs = Math.max(this.echoTailUntilMs, Date.now() + 450);
-          if (!this.stopped && this.setupDone && !this.modelGeneratingAudio) {
-            this._setState(this.muted ? "muted" : "listening");
-          }
-        }, remainingMs);
+          this._setState(this.muted ? "muted" : "listening");
+        };
+        this.nativeSpeakTimer = setTimeout(pollNativeDrain, remainingMs);
         return;
       }
 
@@ -1293,7 +1347,7 @@
 
       this.echoTailUntilMs = Math.max(
         this.echoTailUntilMs,
-        Date.now() + Math.max(0, this.nextPlayTime - this.playCtx.currentTime) * 1000 + 450
+        Date.now() + Math.max(0, this.nextPlayTime - this.playCtx.currentTime) * 1000 + 1100
       );
 
       this.activeSources.add(src);
@@ -1304,7 +1358,7 @@
         if (this.activeSources.size === 0 && !this.stopped && this.setupDone) {
           this._clearWebLevelTimers();
           this._pushAudioLevel(0);
-          this.echoTailUntilMs = Math.max(this.echoTailUntilMs, Date.now() + 450);
+          this.echoTailUntilMs = Math.max(this.echoTailUntilMs, Date.now() + 1100);
           if (!this.modelGeneratingAudio) {
             this._setState(this.muted ? "muted" : "listening");
           }
@@ -1314,13 +1368,14 @@
 
     /** Manually interrupt Mina's speech so the user can speak immediately on speakerphone. */
     interrupt() {
-      if (this.modelGeneratingAudio) {
-        this.ignoringModelTurn = true;
-      }
-      this.modelGeneratingAudio = false;
-      this.echoTailUntilMs = 0;
-      this.minaTurnBuf = "";
       this._interruptPlayback();
+      this.ignoringModelTurn = true;
+      this.modelGeneratingAudio = false;
+      this.echoTailUntilMs =
+        root.MinaNative && typeof root.MinaNative.stopAudio === "function"
+          ? Date.now() + 300
+          : 0;
+      this.minaTurnBuf = "";
       if (!this.stopped) {
         this._setState(this.muted ? "muted" : "listening");
       }

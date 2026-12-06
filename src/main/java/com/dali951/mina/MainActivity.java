@@ -67,7 +67,9 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import javax.net.ssl.HttpsURLConnection;
@@ -75,8 +77,8 @@ import javax.net.ssl.HttpsURLConnection;
 public class MainActivity extends Activity {
     private static final String APP_HOST = "mina.androidplatform.net";
     private static final String START_URL = "https://" + APP_HOST + "/";
-    private static final String APP_VERSION = "1.1.0";
-    private static final int APP_VERSION_CODE = 5;
+    private static final String APP_VERSION = "1.1.1";
+    private static final int APP_VERSION_CODE = 6;
     private static final int REQ_RECORD_AUDIO = 1001;
     private static final int REQ_PICK_VRM = 1002;
     private static final int REQ_FILE_CHOOSER = 1003;
@@ -105,6 +107,9 @@ public class MainActivity extends Activity {
     private long lastPcmWriteMs = 0;
     private volatile long speakerTailUntilMs = 0;
     private volatile long audioGeneration = 0;
+    private volatile boolean echoGateEnabled = true;
+    private final AtomicInteger pendingPcmTasks = new AtomicInteger(0);
+    private volatile long queuedAudioEndMs = 0L;
 
     private final Object micLock = new Object();
     private volatile boolean micRunning = false;
@@ -741,7 +746,8 @@ public class MainActivity extends Activity {
         synchronized (audioTrackLock) {
             releaseAudioTrackLocked();
             totalPcmFramesWritten = 0;
-            speakerTailUntilMs = System.currentTimeMillis() + 120L;
+            queuedAudioEndMs = 0L;
+            speakerTailUntilMs = System.currentTimeMillis() + 300L;
         }
         pushAudioLevel(0f, true);
     }
@@ -775,11 +781,17 @@ public class MainActivity extends Activity {
     }
 
     private boolean shouldGateMicForSpeakerEcho() {
-        if (isHeadsetConnected()) {
+        if (!echoGateEnabled) {
             return false;
+        }
+        if (pendingPcmTasks.get() > 0) {
+            return true;
         }
         long now = System.currentTimeMillis();
         synchronized (audioTrackLock) {
+            if (now < queuedAudioEndMs + 1100L) {
+                return true;
+            }
             if (activeAudioTrack != null
                     && activeAudioTrack.getState() == AudioTrack.STATE_INITIALIZED
                     && totalPcmFramesWritten > 0) {
@@ -789,8 +801,8 @@ public class MainActivity extends Activity {
                     lastPlaybackAdvanceMs = now;
                 }
                 if (head < totalPcmFramesWritten
-                        && (now - lastPlaybackAdvanceMs < 350L || now - lastPcmWriteMs < 350L)) {
-                    speakerTailUntilMs = now + 450L;
+                        && (now - lastPlaybackAdvanceMs < 1500L || now - lastPcmWriteMs < 1500L)) {
+                    speakerTailUntilMs = Math.max(speakerTailUntilMs, now + 1100L);
                     return true;
                 }
             }
@@ -884,6 +896,7 @@ public class MainActivity extends Activity {
             final AudioRecord activeRec = rec;
             micThread = new Thread(() -> {
                 byte[] buf = new byte[3200];
+                int flushChunksRemaining = 0;
                 while (micRunning) {
                     int read;
                     try {
@@ -895,8 +908,13 @@ public class MainActivity extends Activity {
                         int validBytes = read & ~1;
                         if (validBytes > 0) {
                             if (shouldGateMicForSpeakerEcho()) {
+                                flushChunksRemaining = 3;
                                 Arrays.fill(buf, 0, validBytes, (byte) 0);
-                            } else if (lastAudioLevelSent > 0f && (System.currentTimeMillis() - lastAudioLevelPushMs) > 220L) {
+                            } else if (flushChunksRemaining > 0) {
+                                flushChunksRemaining--;
+                                Arrays.fill(buf, 0, validBytes, (byte) 0);
+                            }
+                            if (lastAudioLevelSent > 0f && (System.currentTimeMillis() - lastAudioLevelPushMs) > 220L) {
                                 pushAudioLevel(0f, true);
                             }
                             final String b64 = Base64.encodeToString(buf, 0, validBytes, Base64.NO_WRAP);
@@ -1059,6 +1077,16 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean isSpeakerBusy() {
+            return shouldGateMicForSpeakerEcho();
+        }
+
+        @JavascriptInterface
+        public void setEchoGateEnabled(boolean enabled) {
+            echoGateEnabled = enabled;
+        }
+
+        @JavascriptInterface
         public String readClipboard() {
             final AtomicReference<String> result = new AtomicReference<>("");
             final CountDownLatch latch = new CountDownLatch(1);
@@ -1161,137 +1189,178 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void playAudioBase64(final String b64, final String mimeType) {
             stopInternalAudio();
+            if (b64 == null || b64.isEmpty()) {
+                return;
+            }
             final long gen = audioGeneration;
-            audioExecutor.execute(() -> {
-                if (gen != audioGeneration || b64 == null || b64.isEmpty()) {
-                    return;
-                }
-                try {
-                    byte[] raw = Base64.decode(b64, Base64.DEFAULT);
-                    if (raw.length == 0 || gen != audioGeneration) {
-                        return;
-                    }
-                    int sampleRate = TTS_SAMPLE_RATE;
-                    int pcmOffset = 0;
-                    if (raw.length >= 44
-                            && raw[0] == 'R'
-                            && raw[1] == 'I'
-                            && raw[2] == 'F'
-                            && raw[3] == 'F') {
-                        int wavRate = (raw[24] & 0xFF)
-                                | ((raw[25] & 0xFF) << 8)
-                                | ((raw[26] & 0xFF) << 16)
-                                | ((raw[27] & 0xFF) << 24);
-                        if (wavRate >= 8000 && wavRate <= 96000) {
-                            sampleRate = wavRate;
+            pendingPcmTasks.incrementAndGet();
+            final long now = System.currentTimeMillis();
+            final long estBytes = (b64.length() * 3L) / 4L;
+            final long chunkMs = Math.max(40L, (estBytes * 1000L) / (TTS_SAMPLE_RATE * 2L));
+            synchronized (audioTrackLock) {
+                queuedAudioEndMs = Math.max(queuedAudioEndMs, now) + chunkMs + 120L;
+                speakerTailUntilMs = Math.max(speakerTailUntilMs, queuedAudioEndMs + 1100L);
+            }
+            try {
+                audioExecutor.execute(() -> {
+                    try {
+                        if (gen != audioGeneration) {
+                            return;
                         }
-                        int dataOffset = 44;
-                        int pos = 12;
-                        while (pos + 8 <= raw.length && pos < 256) {
-                            int chunkSize = (raw[pos + 4] & 0xFF)
-                                    | ((raw[pos + 5] & 0xFF) << 8)
-                                    | ((raw[pos + 6] & 0xFF) << 16)
-                                    | ((raw[pos + 7] & 0xFF) << 24);
-                            if (raw[pos] == 'd'
-                                    && raw[pos + 1] == 'a'
-                                    && raw[pos + 2] == 't'
-                                    && raw[pos + 3] == 'a') {
-                                dataOffset = pos + 8;
-                                break;
-                            }
-                            if (chunkSize < 0 || pos + 8 + chunkSize > raw.length) {
-                                break;
-                            }
-                            pos += 8 + chunkSize;
+                        byte[] raw = Base64.decode(b64, Base64.DEFAULT);
+                        if (raw.length == 0 || gen != audioGeneration) {
+                            return;
                         }
-                        pcmOffset = Math.min(dataOffset, raw.length);
+                        int sampleRate = TTS_SAMPLE_RATE;
+                        int pcmOffset = 0;
+                        if (raw.length >= 44
+                                && raw[0] == 'R'
+                                && raw[1] == 'I'
+                                && raw[2] == 'F'
+                                && raw[3] == 'F') {
+                            int wavRate = (raw[24] & 0xFF)
+                                    | ((raw[25] & 0xFF) << 8)
+                                    | ((raw[26] & 0xFF) << 16)
+                                    | ((raw[27] & 0xFF) << 24);
+                            if (wavRate >= 8000 && wavRate <= 96000) {
+                                sampleRate = wavRate;
+                            }
+                            int dataOffset = 44;
+                            int pos = 12;
+                            while (pos + 8 <= raw.length && pos < 256) {
+                                int chunkSize = (raw[pos + 4] & 0xFF)
+                                        | ((raw[pos + 5] & 0xFF) << 8)
+                                        | ((raw[pos + 6] & 0xFF) << 16)
+                                        | ((raw[pos + 7] & 0xFF) << 24);
+                                if (raw[pos] == 'd'
+                                        && raw[pos + 1] == 'a'
+                                        && raw[pos + 2] == 't'
+                                        && raw[pos + 3] == 'a') {
+                                    dataOffset = pos + 8;
+                                    break;
+                                }
+                                if (chunkSize < 0 || pos + 8 + chunkSize > raw.length) {
+                                    break;
+                                }
+                                pos += 8 + chunkSize;
+                            }
+                            pcmOffset = Math.min(dataOffset, raw.length);
+                        }
+                        int pcmLength = (raw.length - pcmOffset) & ~1;
+                        AudioTrack track = ensureStreamingAudioTrack(sampleRate);
+                        if (track != null && pcmLength > 0) {
+                            synchronized (audioTrackLock) {
+                                if (gen == audioGeneration) {
+                                    speakerTailUntilMs = Math.max(speakerTailUntilMs, System.currentTimeMillis() + 1100L);
+                                }
+                            }
+                            int written = 0;
+                            int chunkSize = 2048;
+                            while (written < pcmLength && gen == audioGeneration) {
+                                int toWrite = Math.min(chunkSize, pcmLength - written);
+                                float rms = computePcm16Rms(raw, pcmOffset + written, toWrite);
+                                pushAudioLevel(Math.min(1f, rms * 2.0f), false);
+                                int res = track.write(raw, pcmOffset + written, toWrite);
+                                if (res <= 0) {
+                                    break;
+                                }
+                                written += res;
+                                if (gen == audioGeneration) {
+                                    synchronized (audioTrackLock) {
+                                        if (activeAudioTrack == track) {
+                                            totalPcmFramesWritten += (res / 2);
+                                            lastPcmWriteMs = System.currentTimeMillis();
+                                            speakerTailUntilMs = Math.max(speakerTailUntilMs, lastPcmWriteMs + 1100L);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    } finally {
+                        pendingPcmTasks.decrementAndGet();
+                        if (gen == audioGeneration) {
+                            pushAudioLevel(0f, true);
+                            runOnUiThread(() -> {
+                                if (web != null) {
+                                    web.evaluateJavascript(
+                                            "window.__onMinaNativeAudioDone && window.__onMinaNativeAudioDone()",
+                                            null
+                                    );
+                                }
+                            });
+                        }
                     }
-                    int pcmLength = (raw.length - pcmOffset) & ~1;
-                    AudioTrack track = ensureStreamingAudioTrack(sampleRate);
-                    if (track != null && pcmLength > 0) {
-                        speakerTailUntilMs = System.currentTimeMillis() + 450L;
-                        int written = 0;
+                });
+            } catch (RejectedExecutionException e) {
+                pendingPcmTasks.decrementAndGet();
+            }
+        }
+
+        @JavascriptInterface
+        public void playPcmChunk(final String b64, final int sampleRate) {
+            if (b64 == null || b64.isEmpty()) {
+                return;
+            }
+            final long gen = audioGeneration;
+            final int rate = (sampleRate >= 8000 && sampleRate <= 96000) ? sampleRate : TTS_SAMPLE_RATE;
+            pendingPcmTasks.incrementAndGet();
+            final long now = System.currentTimeMillis();
+            final long estBytes = (b64.length() * 3L) / 4L;
+            final long chunkMs = Math.max(40L, (estBytes * 1000L) / (rate * 2L));
+            synchronized (audioTrackLock) {
+                queuedAudioEndMs = Math.max(queuedAudioEndMs, now) + chunkMs + 120L;
+                speakerTailUntilMs = Math.max(speakerTailUntilMs, queuedAudioEndMs + 1100L);
+            }
+            try {
+                audioExecutor.execute(() -> {
+                    try {
+                        if (gen != audioGeneration) {
+                            return;
+                        }
+                        byte[] pcm = Base64.decode(b64, Base64.DEFAULT);
+                        int pcmLength = pcm.length & ~1;
+                        if (pcmLength <= 0 || gen != audioGeneration) {
+                            return;
+                        }
+                        AudioTrack track = ensureStreamingAudioTrack(rate);
+                        if (track == null) {
+                            return;
+                        }
+                        synchronized (audioTrackLock) {
+                            if (gen == audioGeneration) {
+                                speakerTailUntilMs = Math.max(speakerTailUntilMs, System.currentTimeMillis() + 1100L);
+                            }
+                        }
+                        int offset = 0;
                         int chunkSize = 2048;
-                        while (written < pcmLength && gen == audioGeneration) {
-                            int toWrite = Math.min(chunkSize, pcmLength - written);
-                            float rms = computePcm16Rms(raw, pcmOffset + written, toWrite);
+                        while (offset < pcmLength && gen == audioGeneration) {
+                            int toWrite = Math.min(chunkSize, pcmLength - offset);
+                            float rms = computePcm16Rms(pcm, offset, toWrite);
                             pushAudioLevel(Math.min(1f, rms * 2.0f), false);
-                            int res = track.write(raw, pcmOffset + written, toWrite);
+                            int res = track.write(pcm, offset, toWrite);
                             if (res <= 0) {
                                 break;
                             }
-                            written += res;
+                            offset += res;
                             if (gen == audioGeneration) {
                                 synchronized (audioTrackLock) {
                                     if (activeAudioTrack == track) {
                                         totalPcmFramesWritten += (res / 2);
                                         lastPcmWriteMs = System.currentTimeMillis();
-                                        speakerTailUntilMs = lastPcmWriteMs + 450L;
+                                        speakerTailUntilMs = Math.max(speakerTailUntilMs, lastPcmWriteMs + 1100L);
                                     }
                                 }
                             }
                         }
+                    } catch (Exception ignored) {
+                    } finally {
+                        pendingPcmTasks.decrementAndGet();
                     }
-                } catch (Exception ignored) {
-                } finally {
-                    if (gen == audioGeneration) {
-                        pushAudioLevel(0f, true);
-                        runOnUiThread(() -> {
-                            if (web != null) {
-                                web.evaluateJavascript(
-                                        "window.__onMinaNativeAudioDone && window.__onMinaNativeAudioDone()",
-                                        null
-                                );
-                            }
-                        });
-                    }
-                }
-            });
-        }
-
-        @JavascriptInterface
-        public void playPcmChunk(final String b64, final int sampleRate) {
-            final long gen = audioGeneration;
-            final int rate = (sampleRate >= 8000 && sampleRate <= 96000) ? sampleRate : TTS_SAMPLE_RATE;
-            audioExecutor.execute(() -> {
-                if (gen != audioGeneration || b64 == null || b64.isEmpty()) {
-                    return;
-                }
-                try {
-                    byte[] pcm = Base64.decode(b64, Base64.DEFAULT);
-                    int pcmLength = pcm.length & ~1;
-                    if (pcmLength <= 0 || gen != audioGeneration) {
-                        return;
-                    }
-                    AudioTrack track = ensureStreamingAudioTrack(rate);
-                    if (track == null) {
-                        return;
-                    }
-                    speakerTailUntilMs = System.currentTimeMillis() + 450L;
-                    int offset = 0;
-                    int chunkSize = 2048;
-                    while (offset < pcmLength && gen == audioGeneration) {
-                        int toWrite = Math.min(chunkSize, pcmLength - offset);
-                        float rms = computePcm16Rms(pcm, offset, toWrite);
-                        pushAudioLevel(Math.min(1f, rms * 2.0f), false);
-                        int res = track.write(pcm, offset, toWrite);
-                        if (res <= 0) {
-                            break;
-                        }
-                        offset += res;
-                        if (gen == audioGeneration) {
-                            synchronized (audioTrackLock) {
-                                if (activeAudioTrack == track) {
-                                    totalPcmFramesWritten += (res / 2);
-                                    lastPcmWriteMs = System.currentTimeMillis();
-                                    speakerTailUntilMs = lastPcmWriteMs + 450L;
-                                }
-                            }
-                        }
-                    }
-                } catch (Exception ignored) {
-                }
-            });
+                });
+            } catch (RejectedExecutionException e) {
+                pendingPcmTasks.decrementAndGet();
+            }
         }
 
         @JavascriptInterface

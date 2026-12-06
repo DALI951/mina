@@ -110,12 +110,12 @@ test("FALLBACK_MODELS puts fast gemini-3.5-flash first and TTS_MODELS has 4 mode
 
 test("ZERO personal memory & ZERO embedded API key across Mina", () => {
   assert.equal(brain.MINA_DEFAULT_KEY, undefined);
-  assert.equal(brain.MINA_APP_VERSION, "1.1.0");
-  assert.equal(brain.MINA_VERSION_CODE, 5);
+  assert.equal(brain.MINA_APP_VERSION, "1.1.1");
+  assert.equal(brain.MINA_VERSION_CODE, 6);
   assert.equal(brain.MINA_GITHUB_REPO, "DALI951/mina");
 
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
-  assert.equal(pkg.version, "1.1.0");
+  assert.equal(pkg.version, "1.1.1");
 
   assert.equal(brain.MINA_SEED_BOOK.profile.length, 0);
   assert.equal(brain.MINA_SEED_BOOK.tuning.length, 0);
@@ -185,7 +185,7 @@ test("ZERO personal memory & ZERO embedded API key across Mina", () => {
   assert.equal(fs.existsSync(path.join(ROOT, "serve.js")), false, "serve.js must not exist in standalone Mina");
 });
 
-test("MinaLiveSession setup includes START_SENSITIVITY_LOW, uses realtimeInput.audio, sends generic auto-greeting, and echo-gates cleanly", async () => {
+test("MinaLiveSession setup includes NO_INTERRUPTION default, START_OF_ACTIVITY_INTERRUPTS barge-in, uses realtimeInput.audio, gates auto-greeting/headset/isSpeakerBusy, and bypasses only when allowSpeakerBargeIn === true", async () => {
   const geminiSrc = fs.readFileSync(path.join(ROOT, "www", "js", "gemini.js"), "utf8");
   assert.ok(!geminiSrc.includes("mediaChunks"), "www/js/gemini.js must not use deprecated mediaChunks");
 
@@ -223,12 +223,20 @@ test("MinaLiveSession setup includes START_SENSITIVITY_LOW, uses realtimeInput.a
     assert.equal(sentPayloads.length, 1);
     assert.equal(sentPayloads[0].setup.model, "models/gemini-3.8-live");
     assert.equal(
+      sentPayloads[0].setup.realtimeInputConfig.activityHandling,
+      "NO_INTERRUPTION"
+    );
+    assert.equal(
       sentPayloads[0].setup.realtimeInputConfig.automaticActivityDetection.startOfSpeechSensitivity,
       "START_SENSITIVITY_LOW"
     );
     assert.equal(
       sentPayloads[0].setup.realtimeInputConfig.automaticActivityDetection.endOfSpeechSensitivity,
       "END_SENSITIVITY_LOW"
+    );
+    assert.equal(
+      sentPayloads[0].setup.realtimeInputConfig.automaticActivityDetection.silenceDurationMs,
+      650
     );
 
     await session._handleServerMessage({ setupComplete: {} });
@@ -242,6 +250,18 @@ test("MinaLiveSession setup includes START_SENSITIVITY_LOW, uses realtimeInput.a
     }
     const nonSilentPcmB64 = gemini.float32ToPcm16Base64(speechSamples);
 
+    // 1. Immediately echo-gated right after setupComplete auto-greeting triggers
+    assert.equal(session.state, "speaking");
+    assert.equal(session.modelGeneratingAudio, true);
+    assert.ok(session.echoTailUntilMs > Date.now());
+    assert.equal(session.isEchoGated(), true);
+    assert.equal(session.sendMicPcmBase64(nonSilentPcmB64), true);
+    assert.ok(
+      gemini.pcm16Base64ToFloat32(sentPayloads.at(-1).realtimeInput.audio.data).every((s) => s === 0),
+      "Expected all-zero PCM immediately after setupComplete auto-greeting"
+    );
+
+    // 2. While speaking, mic PCM is zeroed
     session._setState("speaking");
     assert.equal(session.isEchoGated(), true);
     assert.equal(session.sendMicPcmBase64(nonSilentPcmB64), true);
@@ -249,17 +269,79 @@ test("MinaLiveSession setup includes START_SENSITIVITY_LOW, uses realtimeInput.a
       gemini.pcm16Base64ToFloat32(sentPayloads.at(-1).realtimeInput.audio.data).every((s) => s === 0)
     );
 
+    // 3. When native isSpeakerBusy() returns true, gate remains active even after JS timers/tail clear
+    session._setState("listening");
+    session.modelGeneratingAudio = false;
+    session.echoTailUntilMs = Date.now() - 5;
+    let speakerBusy = true;
+    const echoGateCalls = [];
+    globalThis.MinaNative = {
+      isHeadsetConnected: () => false,
+      isSpeakerBusy: () => speakerBusy,
+      setEchoGateEnabled: (enabled) => echoGateCalls.push(enabled),
+    };
+    assert.equal(session.isEchoGated(), true);
+    assert.equal(session.sendMicPcmBase64(nonSilentPcmB64), true);
+    assert.ok(
+      gemini.pcm16Base64ToFloat32(sentPayloads.at(-1).realtimeInput.audio.data).every((s) => s === 0),
+      "Expected all-zero PCM while native isSpeakerBusy() is true"
+    );
+
+    // 4. After speaker is idle and tail expired, real PCM passes through
+    speakerBusy = false;
+    assert.equal(session.isEchoGated(), false);
+    assert.equal(session.sendMicPcmBase64(nonSilentPcmB64), true);
+    assert.equal(sentPayloads.at(-1).realtimeInput.audio.data, nonSilentPcmB64);
+
+    // 5. interrupt() without native stopAudio un-gates immediately
+    delete globalThis.MinaNative;
+    session._setState("speaking");
+    session.modelGeneratingAudio = true;
+    session.echoTailUntilMs = Date.now() + 5000;
     session.interrupt();
     assert.equal(session.state, "listening");
     assert.equal(session.isEchoGated(), false);
     assert.equal(session.sendMicPcmBase64(nonSilentPcmB64), true);
     assert.equal(sentPayloads.at(-1).realtimeInput.audio.data, nonSilentPcmB64);
 
-    globalThis.MinaNative = { isHeadsetConnected: () => true };
+    // 6. Headset/Bluetooth connected MUST NOT automatically bypass the echo gate
+    globalThis.MinaNative = {
+      isHeadsetConnected: () => true,
+      isSpeakerBusy: () => false,
+      setEchoGateEnabled: (enabled) => echoGateCalls.push(enabled),
+    };
     session._setState("speaking");
+    assert.equal(session.isEchoGated(), true);
+    assert.equal(session.sendMicPcmBase64(nonSilentPcmB64), true);
+    assert.ok(
+      gemini.pcm16Base64ToFloat32(sentPayloads.at(-1).realtimeInput.audio.data).every((s) => s === 0),
+      "Headset/Bluetooth connection must NOT automatically bypass speaker echo gate"
+    );
+
+    // 7. ONLY allowSpeakerBargeIn === true bypasses the echo gate
+    session.setAllowSpeakerBargeIn(true);
+    assert.equal(echoGateCalls.at(-1), false);
     assert.equal(session.isEchoGated(), false);
+    assert.equal(session.sendMicPcmBase64(nonSilentPcmB64), true);
+    assert.equal(sentPayloads.at(-1).realtimeInput.audio.data, nonSilentPcmB64);
 
     session.stop();
+
+    // 8. allowSpeakerBargeIn: true sends START_OF_ACTIVITY_INTERRUPTS in setup frame
+    const bargeInIdx = sentPayloads.length;
+    const bargeInSession = new gemini.MinaLiveSession({
+      apiKey: "test-key",
+      voiceName: "Aoede",
+      systemInstruction: "You are Mina.",
+      allowSpeakerBargeIn: true,
+    });
+    await bargeInSession.start();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(
+      sentPayloads[bargeInIdx].setup.realtimeInputConfig.activityHandling,
+      "START_OF_ACTIVITY_INTERRUPTS"
+    );
+    bargeInSession.stop();
   } finally {
     globalThis.WebSocket = origWS;
     if (origMinaNative === undefined) {
@@ -281,6 +363,7 @@ test("DOM integrity, API key gate, warm ivory theme, autoSpeak ON, and auto-expa
   assert.match(appJs, /let\s+autoSpeak\s*=\s*localStorage\.getItem\(LS\.autoSpeak\)\s*!==\s*["']0["']/);
   assert.match(appJs, /Mina is speaking · tap heart to interrupt/);
   assert.match(appJs, /liveSession\.interrupt\(\)/);
+  assert.match(appJs, /function\s+speakText[\s\S]*?if\s*\(\s*liveSession\s*\)\s*return;/);
   assert.match(styleCss, /#FAF6F2/i);
   assert.match(styleCss, /#E15B64/i);
 
@@ -342,7 +425,7 @@ test("DOM integrity, API key gate, warm ivory theme, autoSpeak ON, and auto-expa
   assert.match(appJs, /compositionend/);
 });
 
-test("Android integrity: keystore/mina.jks, build.gradle v1.1.0, MinaNative, VRM bridge, clipboard bridge, safe IME insets, STREAM_MUSIC, DAC echo gate, and light status bar", () => {
+test("Android integrity: keystore/mina.jks, build.gradle v1.1.1, MinaNative, VRM bridge, clipboard bridge, safe IME insets, STREAM_MUSIC, synchronous echo gate, and light status bar", () => {
   const keystorePath = path.join(ROOT, "keystore", "mina.jks");
   assert.ok(fs.existsSync(keystorePath), "keystore/mina.jks must exist");
   assert.ok(fs.statSync(keystorePath).size > 500, "keystore/mina.jks must be non-empty");
@@ -350,8 +433,8 @@ test("Android integrity: keystore/mina.jks, build.gradle v1.1.0, MinaNative, VRM
   const buildGradle = fs.readFileSync(path.join(ROOT, "build.gradle"), "utf8");
   assert.match(buildGradle, /namespace\s+'com\.dali951\.mina'/);
   assert.match(buildGradle, /applicationId\s+'com\.dali951\.mina'/);
-  assert.match(buildGradle, /versionCode\s+5\b/);
-  assert.match(buildGradle, /versionName\s+'1\.1\.0'/);
+  assert.match(buildGradle, /versionCode\s+6\b/);
+  assert.match(buildGradle, /versionName\s+'1\.1\.1'/);
   assert.match(buildGradle, /keystore\/mina\.jks/);
 
   const manifest = fs.readFileSync(path.join(ROOT, "src", "main", "AndroidManifest.xml"), "utf8");
@@ -368,8 +451,8 @@ test("Android integrity: keystore/mina.jks, build.gradle v1.1.0, MinaNative, VRM
     "utf8"
   );
   assert.match(mainActivity, /package com\.dali951\.mina;/);
-  assert.match(mainActivity, /APP_VERSION\s*=\s*"1\.1\.0"/);
-  assert.match(mainActivity, /APP_VERSION_CODE\s*=\s*5\b/);
+  assert.match(mainActivity, /APP_VERSION\s*=\s*"1\.1\.1"/);
+  assert.match(mainActivity, /APP_VERSION_CODE\s*=\s*6\b/);
   assert.match(mainActivity, /mina\.androidplatform\.net/);
   assert.match(mainActivity, /addJavascriptInterface\(new MinaNativeBridge\(\),\s*"MinaNative"\)/);
   assert.match(mainActivity, /pickVrmModel/);
@@ -388,6 +471,20 @@ test("Android integrity: keystore/mina.jks, build.gradle v1.1.0, MinaNative, VRM
   assert.match(mainActivity, /sameOrientation/);
   assert.match(mainActivity, /onConfigurationChanged/);
   assert.match(mainActivity, /shouldGateMicForSpeakerEcho\s*\(\s*\)/);
+  const gateMethodMatch = mainActivity.match(
+    /private\s+boolean\s+shouldGateMicForSpeakerEcho\s*\(\s*\)\s*\{[\s\S]*?\n    \}/
+  );
+  assert.ok(gateMethodMatch, "shouldGateMicForSpeakerEcho method body must be present");
+  assert.doesNotMatch(
+    gateMethodMatch[0],
+    /if\s*\(\s*isHeadsetConnected\s*\(\s*\)\s*\)/,
+    "shouldGateMicForSpeakerEcho must NOT bypass echo gate via if (isHeadsetConnected())"
+  );
+  assert.match(mainActivity, /pendingPcmTasks/);
+  assert.match(mainActivity, /queuedAudioEndMs/);
+  assert.match(mainActivity, /public\s+boolean\s+isSpeakerBusy\s*\(\s*\)/);
+  assert.match(mainActivity, /public\s+void\s+setEchoGateEnabled\s*\(\s*boolean\b/);
+  assert.match(mainActivity, /flushChunksRemaining/);
   assert.match(mainActivity, /getPlaybackHeadPosition\s*\(\s*\)/);
   assert.match(mainActivity, /AudioManager\.STREAM_MUSIC/);
   assert.match(mainActivity, /#FAF6F2/i);

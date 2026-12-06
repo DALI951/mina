@@ -40,13 +40,13 @@
       typeof window.MinaNative.getAppVersion === "function" &&
       window.MinaNative.getAppVersion()) ||
     window.MINA_APP_VERSION ||
-    "1.1.0";
+    "1.1.1";
   const VERSION_CODE = Number(
     (window.MinaNative &&
       typeof window.MinaNative.getVersionCode === "function" &&
       window.MinaNative.getVersionCode()) ||
       window.MINA_VERSION_CODE ||
-      5
+      6
   );
   const GITHUB_REPO = window.MINA_GITHUB_REPO || "DALI951/mina";
 
@@ -337,6 +337,7 @@
   }
 
   async function speakText(text, btn) {
+    if (liveSession) return;
     const key = ensureApiKey();
     if (!key) return;
     document.querySelectorAll(".speak-btn.playing").forEach((b) => b.classList.remove("playing"));
