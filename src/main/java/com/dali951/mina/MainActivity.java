@@ -10,6 +10,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Rect;
@@ -71,8 +72,8 @@ import javax.net.ssl.HttpsURLConnection;
 public class MainActivity extends Activity {
     private static final String APP_HOST = "mina.androidplatform.net";
     private static final String START_URL = "https://" + APP_HOST + "/";
-    private static final String APP_VERSION = "1.0.2";
-    private static final int APP_VERSION_CODE = 3;
+    private static final String APP_VERSION = "1.0.3";
+    private static final int APP_VERSION_CODE = 4;
     private static final int REQ_RECORD_AUDIO = 1001;
     private static final int TTS_SAMPLE_RATE = 24000;
     private static final int MIC_SAMPLE_RATE = 16000;
@@ -217,14 +218,17 @@ public class MainActivity extends Activity {
         int containerH = rootView != null ? rootView.getHeight() : 0;
         int containerW = rootView != null ? rootView.getWidth() : 0;
 
-        if (Build.VERSION.SDK_INT >= 30) {
+        if (Build.VERSION.SDK_INT >= 30 && rootH > 0 && rootW > 0) {
             try {
                 Rect bounds = getWindowManager().getCurrentWindowMetrics().getBounds();
-                if (bounds.height() > containerH) {
-                    containerH = bounds.height();
-                }
-                if (bounds.width() > containerW) {
-                    containerW = bounds.width();
+                boolean sameOrientation = (bounds.width() >= bounds.height()) == (rootW >= rootH);
+                if (sameOrientation) {
+                    if (bounds.height() > containerH) {
+                        containerH = bounds.height();
+                    }
+                    if (bounds.width() > containerW) {
+                        containerW = bounds.width();
+                    }
                 }
             } catch (Exception ignored) {
             }
@@ -316,6 +320,25 @@ public class MainActivity extends Activity {
                 }
             }
         });
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (rootLayout != null) {
+            rootLayout.post(() -> {
+                if (rootLayout != null) {
+                    rootLayout.requestApplyInsets();
+                    applySafeRootPadding();
+                }
+                if (web != null) {
+                    web.evaluateJavascript(
+                            "window.__onAndroidKeyboard && window.__onAndroidKeyboard(" + lastImeBottom + ")",
+                            null
+                    );
+                }
+            });
+        }
     }
 
     @Override

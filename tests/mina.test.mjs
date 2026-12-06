@@ -108,8 +108,8 @@ test("FALLBACK_MODELS puts fast gemini-3.5-flash first and TTS_MODELS has 4 mode
 
 test("ZERO personal memory & ZERO embedded API key across Mina", () => {
   assert.equal(brain.MINA_DEFAULT_KEY, undefined);
-  assert.equal(brain.MINA_APP_VERSION, "1.0.2");
-  assert.equal(brain.MINA_VERSION_CODE, 3);
+  assert.equal(brain.MINA_APP_VERSION, "1.0.3");
+  assert.equal(brain.MINA_VERSION_CODE, 4);
   assert.equal(brain.MINA_GITHUB_REPO, "DALI951/mina");
 
   assert.equal(brain.MINA_SEED_BOOK.profile.length, 0);
@@ -328,7 +328,7 @@ test("DOM integrity, API key gate, warm ivory theme, autoSpeak ON, and auto-expa
   assert.match(appJs, /compositionend/);
 });
 
-test("Android integrity: keystore/mina.jks, build.gradle v1.0.2, MinaNative, clipboard bridge, safe IME insets, STREAM_MUSIC, DAC echo gate, and light status bar", () => {
+test("Android integrity: keystore/mina.jks, build.gradle v1.0.3, MinaNative, clipboard bridge, safe IME insets, STREAM_MUSIC, DAC echo gate, and light status bar", () => {
   const keystorePath = path.join(ROOT, "keystore", "mina.jks");
   assert.ok(fs.existsSync(keystorePath), "keystore/mina.jks must exist");
   assert.ok(fs.statSync(keystorePath).size > 500, "keystore/mina.jks must be non-empty");
@@ -336,8 +336,8 @@ test("Android integrity: keystore/mina.jks, build.gradle v1.0.2, MinaNative, cli
   const buildGradle = fs.readFileSync(path.join(ROOT, "build.gradle"), "utf8");
   assert.match(buildGradle, /namespace\s+'com\.dali951\.mina'/);
   assert.match(buildGradle, /applicationId\s+'com\.dali951\.mina'/);
-  assert.match(buildGradle, /versionCode\s+3\b/);
-  assert.match(buildGradle, /versionName\s+'1\.0\.2'/);
+  assert.match(buildGradle, /versionCode\s+4\b/);
+  assert.match(buildGradle, /versionName\s+'1\.0\.3'/);
   assert.match(buildGradle, /keystore\/mina\.jks/);
 
   const manifest = fs.readFileSync(path.join(ROOT, "src", "main", "AndroidManifest.xml"), "utf8");
@@ -362,6 +362,8 @@ test("Android integrity: keystore/mina.jks, build.gradle v1.0.2, MinaNative, cli
   assert.match(mainActivity, /IME_FLAG_NO_FULLSCREEN/);
   assert.match(mainActivity, /alreadyTrimmedBottom/);
   assert.match(mainActivity, /coveredBottom/);
+  assert.match(mainActivity, /sameOrientation/);
+  assert.match(mainActivity, /onConfigurationChanged/);
   assert.match(mainActivity, /shouldGateMicForSpeakerEcho\s*\(\s*\)/);
   assert.match(mainActivity, /getPlaybackHeadPosition\s*\(\s*\)/);
   assert.match(mainActivity, /AudioManager\.STREAM_MUSIC/);
