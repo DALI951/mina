@@ -239,9 +239,21 @@
   }
 
   function syncViewportHeight() {
-    const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
-    if (vh && vh > 0) {
-      document.documentElement.style.setProperty("--vvh", Math.round(vh) + "px");
+    const ih = window.innerHeight || 0;
+    const vvh = window.visualViewport ? window.visualViewport.height : ih;
+    // In Android WebView, MainActivity already resizes the WebView cleanly above the keyboard;
+    // avoid double-subtracting visualViewport or collapsing to a blank tiny strip on transient frames.
+    if (window.MinaNative) {
+      if (ih >= 120) {
+        document.documentElement.style.setProperty("--vvh", Math.round(ih) + "px");
+      } else {
+        document.documentElement.style.removeProperty("--vvh");
+      }
+    } else if (vvh >= 120) {
+      document.documentElement.style.setProperty("--vvh", Math.round(vvh) + "px");
+    }
+    if (window.scrollY !== 0 || window.scrollX !== 0) {
+      window.scrollTo(0, 0);
     }
     scrollChatToBottom();
     setTimeout(scrollChatToBottom, 120);
@@ -884,10 +896,15 @@
     sendBtn.disabled = !inputEl.value.trim();
   }
 
-  inputEl.addEventListener("input", () => {
+  function syncComposerState() {
     resizeComposerInput();
-    sendBtn.disabled = !inputEl.value.trim();
-  });
+    sendBtn.disabled = !inputEl.value.trim() || typingNow;
+  }
+
+  inputEl.addEventListener("input", syncComposerState);
+  inputEl.addEventListener("change", syncComposerState);
+  inputEl.addEventListener("compositionend", syncComposerState);
+  inputEl.addEventListener("keyup", syncComposerState);
   inputEl.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && inputEl.value.trim() && !typingNow) {
       e.preventDefault();

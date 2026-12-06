@@ -26,9 +26,13 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.util.Base64;
+import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
@@ -67,8 +71,8 @@ import javax.net.ssl.HttpsURLConnection;
 public class MainActivity extends Activity {
     private static final String APP_HOST = "mina.androidplatform.net";
     private static final String START_URL = "https://" + APP_HOST + "/";
-    private static final String APP_VERSION = "1.0.1";
-    private static final int APP_VERSION_CODE = 2;
+    private static final String APP_VERSION = "1.0.2";
+    private static final int APP_VERSION_CODE = 3;
     private static final int REQ_RECORD_AUDIO = 1001;
     private static final int TTS_SAMPLE_RATE = 24000;
     private static final int MIC_SAMPLE_RATE = 16000;
@@ -97,8 +101,29 @@ public class MainActivity extends Activity {
     private Thread micThread = null;
 
     private volatile boolean pendingApkInstall = false;
+    private boolean hasReceivedWindowInsets = false;
+    private int lastSysLeft = 0;
+    private int lastSysTop = 0;
+    private int lastSysRight = 0;
     private int systemBarsBottom = 0;
+    private int lastImeBottom = 0;
     private int lastNotifiedKeyboardHeight = 0;
+
+    private static final class MinaWebView extends WebView {
+        MinaWebView(Context context) {
+            super(context);
+        }
+
+        @Override
+        public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+            InputConnection ic = super.onCreateInputConnection(outAttrs);
+            if (outAttrs != null) {
+                outAttrs.imeOptions |= EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                        | EditorInfo.IME_FLAG_NO_FULLSCREEN;
+            }
+            return ic;
+        }
+    }
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -106,8 +131,10 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
 
-        web = new WebView(this);
+        web = new MinaWebView(this);
         web.setBackgroundColor(Color.parseColor("#FAF6F2"));
+        web.setFocusable(true);
+        web.setFocusableInTouchMode(true);
 
         rootLayout = new FrameLayout(this);
         rootLayout.setBackgroundColor(Color.parseColor("#FAF6F2"));
@@ -145,22 +172,108 @@ public class MainActivity extends Activity {
         } else {
             web.loadUrl(START_URL);
         }
+        web.requestFocus();
     }
 
     @TargetApi(30)
     private void applyEdgeToEdgeInsets() {
+        getWindow().setDecorFitsSystemWindows(false);
+        WindowInsetsController controller = getWindow().getInsetsController();
+        if (controller != null) {
+            int lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            controller.setSystemBarsAppearance(lightBars, lightBars);
+        }
         rootLayout.setOnApplyWindowInsetsListener((view, windowInsets) -> {
-            Insets sysBars = windowInsets.getInsets(WindowInsets.Type.systemBars());
-            systemBarsBottom = sysBars.bottom;
-            Insets bars = windowInsets.getInsets(
-                    WindowInsets.Type.systemBars() | WindowInsets.Type.ime()
+            hasReceivedWindowInsets = true;
+            Insets sysBars = windowInsets.getInsets(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
             );
-            rootLayout.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-            if (web != null) {
-                web.requestLayout();
-            }
+            Insets ime = windowInsets.getInsets(WindowInsets.Type.ime());
+            lastSysLeft = sysBars.left;
+            lastSysTop = sysBars.top;
+            lastSysRight = sysBars.right;
+            systemBarsBottom = sysBars.bottom;
+            lastImeBottom = ime.bottom;
+            applySafeRootPadding();
+            notifyKeyboardHeight(ime.bottom);
             return WindowInsets.CONSUMED;
         });
+        rootLayout.requestApplyInsets();
+    }
+
+    private void applySafeRootPadding() {
+        if (rootLayout == null) {
+            return;
+        }
+        int left = lastSysLeft;
+        int top = lastSysTop;
+        int right = lastSysRight;
+        int bottom = Math.max(systemBarsBottom, lastImeBottom);
+
+        View rootView = rootLayout.getRootView();
+        int rootH = rootLayout.getHeight();
+        int rootW = rootLayout.getWidth();
+        int containerH = rootView != null ? rootView.getHeight() : 0;
+        int containerW = rootView != null ? rootView.getWidth() : 0;
+
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                Rect bounds = getWindowManager().getCurrentWindowMetrics().getBounds();
+                if (bounds.height() > containerH) {
+                    containerH = bounds.height();
+                }
+                if (bounds.width() > containerW) {
+                    containerW = bounds.width();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        if (rootH > 0 && containerH > 0) {
+            int[] winLoc = new int[2];
+            rootLayout.getLocationInWindow(winLoc);
+            int alreadyTrimmedTop = Math.max(0, winLoc[1]);
+            int alreadyTrimmedBottom = Math.max(0, containerH - (winLoc[1] + rootH));
+            top = Math.max(0, top - alreadyTrimmedTop);
+            bottom = Math.max(0, bottom - alreadyTrimmedBottom);
+
+            // Prevent double-subtraction or collapsing the WebView to a blank 0px strip
+            float density = getResources().getDisplayMetrics().density;
+            int minWebHeight = Math.min((int) (120f * density), Math.max(1, rootH / 3));
+            int maxBottom = Math.max(0, rootH - top - minWebHeight);
+            if (bottom > maxBottom) {
+                bottom = maxBottom;
+            }
+        }
+
+        if (rootW > 0 && containerW > 0) {
+            int[] winLoc = new int[2];
+            rootLayout.getLocationInWindow(winLoc);
+            int alreadyTrimmedLeft = Math.max(0, winLoc[0]);
+            int alreadyTrimmedRight = Math.max(0, containerW - (winLoc[0] + rootW));
+            left = Math.max(0, left - alreadyTrimmedLeft);
+            right = Math.max(0, right - alreadyTrimmedRight);
+        }
+
+        if (rootLayout.getPaddingLeft() != left
+                || rootLayout.getPaddingTop() != top
+                || rootLayout.getPaddingRight() != right
+                || rootLayout.getPaddingBottom() != bottom) {
+            rootLayout.setPadding(left, top, right, bottom);
+        }
+    }
+
+    private void notifyKeyboardHeight(int keyboardHeight) {
+        int clamped = Math.max(0, keyboardHeight);
+        if (clamped == lastNotifiedKeyboardHeight || web == null) {
+            return;
+        }
+        lastNotifiedKeyboardHeight = clamped;
+        web.evaluateJavascript(
+                "window.__onAndroidKeyboard && window.__onAndroidKeyboard(" + clamped + ")",
+                null
+        );
     }
 
     private void attachKeyboardLayoutListener() {
@@ -170,49 +283,36 @@ public class MainActivity extends Activity {
                 if (rootLayout == null || web == null) {
                     return;
                 }
-                Rect rect = new Rect();
-                rootLayout.getWindowVisibleDisplayFrame(rect);
-                int screenHeight = rootLayout.getRootView().getHeight();
-                if (screenHeight <= 0) {
+                int rootH = rootLayout.getHeight();
+                View rootView = rootLayout.getRootView();
+                int screenH = rootView != null ? rootView.getHeight() : 0;
+                if (rootH <= 0 || screenH <= 0) {
                     return;
                 }
-                int keyboardHeight = screenHeight - rect.bottom;
-                if (keyboardHeight > screenHeight * 0.15) {
-                    if (rootLayout.getPaddingBottom() < keyboardHeight) {
-                        rootLayout.setPadding(
-                                rootLayout.getPaddingLeft(),
-                                rootLayout.getPaddingTop(),
-                                rootLayout.getPaddingRight(),
-                                keyboardHeight
-                        );
-                        web.requestLayout();
+
+                Rect visibleRect = new Rect();
+                rootLayout.getWindowVisibleDisplayFrame(visibleRect);
+                int[] screenLoc = new int[2];
+                rootLayout.getLocationOnScreen(screenLoc);
+                int rootBottomOnScreen = screenLoc[1] + rootH;
+                // Only pixels of rootLayout actually overlapped by the soft keyboard (0 when adjustResize already shrunk it)
+                int coveredBottom = Math.max(0, rootBottomOnScreen - visibleRect.bottom);
+                int totalKb = Math.max(0, screenH - visibleRect.bottom);
+                boolean kbLikelyOpen = totalKb > screenH * 0.15;
+
+                if (Build.VERSION.SDK_INT >= 30 && hasReceivedWindowInsets) {
+                    // Fallback only if OEM failed to report IME via WindowInsets while rootLayout is truly covered
+                    if (lastImeBottom == 0 && coveredBottom > screenH * 0.15) {
+                        lastImeBottom = coveredBottom;
+                    } else if (!kbLikelyOpen && lastImeBottom > 0 && coveredBottom <= systemBarsBottom) {
+                        lastImeBottom = 0;
                     }
-                    if (keyboardHeight != lastNotifiedKeyboardHeight) {
-                        lastNotifiedKeyboardHeight = keyboardHeight;
-                        web.evaluateJavascript("window.__onAndroidKeyboard && window.__onAndroidKeyboard(" + keyboardHeight + ")", null);
-                    }
+                    applySafeRootPadding();
+                    notifyKeyboardHeight(lastImeBottom > 0 ? lastImeBottom : (kbLikelyOpen ? totalKb : 0));
                 } else {
-                    if (Build.VERSION.SDK_INT < 30 && rootLayout.getPaddingBottom() > 0) {
-                        rootLayout.setPadding(
-                                rootLayout.getPaddingLeft(),
-                                rootLayout.getPaddingTop(),
-                                rootLayout.getPaddingRight(),
-                                0
-                        );
-                        web.requestLayout();
-                    } else if (Build.VERSION.SDK_INT >= 30 && lastNotifiedKeyboardHeight > 0 && rootLayout.getPaddingBottom() > systemBarsBottom) {
-                        rootLayout.setPadding(
-                                rootLayout.getPaddingLeft(),
-                                rootLayout.getPaddingTop(),
-                                rootLayout.getPaddingRight(),
-                                systemBarsBottom
-                        );
-                        web.requestLayout();
-                    }
-                    if (lastNotifiedKeyboardHeight != 0) {
-                        lastNotifiedKeyboardHeight = 0;
-                        web.evaluateJavascript("window.__onAndroidKeyboard && window.__onAndroidKeyboard(0)", null);
-                    }
+                    lastImeBottom = (kbLikelyOpen && coveredBottom > screenH * 0.15) ? coveredBottom : 0;
+                    applySafeRootPadding();
+                    notifyKeyboardHeight(kbLikelyOpen ? totalKb : 0);
                 }
             }
         });

@@ -73,7 +73,7 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "dist/mina-v${VERSION}.apk" dist/mina-latest.apk --clobber
           else
-            gh release create "$TAG" "dist/mina-v${VERSION}.apk" dist/mina-latest.apk --title "Mina ${TAG}" --notes "Mina Android APK (${TAG}) — Adds one-tap native clipboard Paste buttons for the Gemini API key and fixes keyboard/scroll layout & label visibility on the first-launch key screen."
+            gh release create "$TAG" "dist/mina-v${VERSION}.apk" dist/mina-latest.apk --title "Mina ${TAG}" --generate-notes
           fi
 
       - name: Upload APK Artifact
